@@ -72,7 +72,12 @@ fi
 SUSFS_PATCH="$(mktemp "${RUNNER_TEMP:-/tmp}/50_add_susfs.XXXXXX.patch")"
 cp "$SUSFS_PATCH_SRC" "$SUSFS_PATCH"
 
-drops=(--drop security/selinux/selinuxfs.c)
+# FinaSU: keep the SUSFS selinuxfs.c/hooks.c hunks. With CONFIG_KSU_SUSFS the
+# FinaSU selinux_hide feature does no patching of its own (its enable path just
+# returns 0); the hiding is done by the SUSFS kernel hunks calling into
+# FinaSU's my_write_context/my_write_access/my_setprocattr. Dropping them (what
+# the BakaSU builder does) leaves selinux_hide switched on but inert.
+drops=()
 if grep -q 'my_setprocattr' "$SUSFS_PATCH" && ! grep -rqs 'int my_setprocattr(' "$KSU_FOLDER/kernel"; then
   if grep -rqs 'KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE' "$KSU_FOLDER/kernel"; then
     drops+=(--drop security/selinux/hooks.c)
@@ -205,8 +210,8 @@ if grep -q 'my_setprocattr' security/selinux/hooks.c && ! grep -rqs 'int my_setp
   echo "::error::apply_susfs: security/selinux/hooks.c still calls my_setprocattr() without a KSU definition"
   exit 1
 fi
-if grep -qE 'ksu_selinux_hide_enabled|fake_status|initialize_fake_status|fake_status_initialize_key|my_sel_open_handle_status' security/selinux/selinuxfs.c; then
-  echo "::error::apply_susfs: SUSFS selinuxfs hunks reached security/selinux/selinuxfs.c"
+if ! grep -qE 'my_write_context|ksu_selinux_hide_enabled|fake_status|my_sel_open_handle_status' security/selinux/selinuxfs.c; then
+  echo "::error::apply_susfs: the SUSFS selinuxfs.c hunks did not land, so FinaSU's selinux_hide would have no kernel hooks"
   exit 1
 fi
 
@@ -225,29 +230,18 @@ CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 EOF
 
-# SUSFS gained PRIORITY_UID_FILTER on 2026-11-01. susfs.h only DECLARES
-# susfs_set_priority_uid_filter()/susfs_parse_priority_app_strings() under
-# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER, and fs/susfs.c only defines them there.
-# FinaSU's native glue (extension/susfs.c) calls them without that guard, so
-# pinning the option off (or leaving it undefined) hides the declaration and the
-# build dies with "call to undeclared function 'susfs_set_priority_uid_filter'".
-# So whenever the SUSFS kernel side carries the feature AND FinaSU calls it, the
-# option has to be on. If this FinaSU ref does not define the Kconfig symbol,
-# define it here so olddefconfig keeps it.
-if grep -q 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER' include/linux/susfs.h 2>/dev/null \
-    && grep -rqs 'susfs_set_priority_uid_filter\|susfs_parse_priority_app_strings' "$KSU_FOLDER/kernel"; then
-  if ! grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
-      "$KSU_FOLDER/kernel/Kconfig"; then
-    printf '\nconfig KSU_SUSFS_PRIORITY_UID_FILTER\n\tbool "SUSFS priority uid filter"\n\tdepends on KSU_SUSFS\n\tdefault y\n' \
-      >> "$KSU_FOLDER/kernel/Kconfig"
-    echo "SUSFS: defined KSU_SUSFS_PRIORITY_UID_FILTER in FinaSU Kconfig"
-  fi
-  echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$DEFCONFIG"
-  echo "SUSFS: PRIORITY_UID_FILTER enabled (FinaSU glue calls it unconditionally)"
-elif grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
+# SUSFS gained PRIORITY_UID_FILTER on 2026-11-01, upstream default y: it hides
+# user-defined uids from getpriority/setpriority/ioprio_get/ioprio_set for every
+# process with uid >= 10000. NoMount already closes that oracle (uidconceal, plus
+# the fgetpriority LKM), so a second filter on the same four syscalls is duplicate
+# coverage and is pinned off rather than left to its default.
+#
+# Conditional because the check below rejects a symbol this fork does not define,
+# and BakaSU has not synced the option yet. A no-op until it does.
+if grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
     "$KSU_FOLDER/kernel/Kconfig"; then
   echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n" >> "$DEFCONFIG"
-  echo "SUSFS: PRIORITY_UID_FILTER pinned off (not used by this FinaSU ref)"
+  echo "SUSFS: PRIORITY_UID_FILTER pinned off (NoMount owns getpriority/ioprio)"
 fi
 
 missing=0
