@@ -225,18 +225,29 @@ CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 EOF
 
-# SUSFS gained PRIORITY_UID_FILTER on 2026-11-01, upstream default y: it hides
-# user-defined uids from getpriority/setpriority/ioprio_get/ioprio_set for every
-# process with uid >= 10000. NoMount already closes that oracle (uidconceal, plus
-# the fgetpriority LKM), so a second filter on the same four syscalls is duplicate
-# coverage and is pinned off rather than left to its default.
-#
-# Conditional because the check below rejects a symbol this fork does not define,
-# and BakaSU has not synced the option yet. A no-op until it does.
-if grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
+# SUSFS gained PRIORITY_UID_FILTER on 2026-11-01. susfs.h only DECLARES
+# susfs_set_priority_uid_filter()/susfs_parse_priority_app_strings() under
+# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER, and fs/susfs.c only defines them there.
+# FinaSU's native glue (extension/susfs.c) calls them without that guard, so
+# pinning the option off (or leaving it undefined) hides the declaration and the
+# build dies with "call to undeclared function 'susfs_set_priority_uid_filter'".
+# So whenever the SUSFS kernel side carries the feature AND FinaSU calls it, the
+# option has to be on. If this FinaSU ref does not define the Kconfig symbol,
+# define it here so olddefconfig keeps it.
+if grep -q 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER' include/linux/susfs.h 2>/dev/null \
+    && grep -rqs 'susfs_set_priority_uid_filter\|susfs_parse_priority_app_strings' "$KSU_FOLDER/kernel"; then
+  if ! grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
+      "$KSU_FOLDER/kernel/Kconfig"; then
+    printf '\nconfig KSU_SUSFS_PRIORITY_UID_FILTER\n\tbool "SUSFS priority uid filter"\n\tdepends on KSU_SUSFS\n\tdefault y\n' \
+      >> "$KSU_FOLDER/kernel/Kconfig"
+    echo "SUSFS: defined KSU_SUSFS_PRIORITY_UID_FILTER in FinaSU Kconfig"
+  fi
+  echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$DEFCONFIG"
+  echo "SUSFS: PRIORITY_UID_FILTER enabled (FinaSU glue calls it unconditionally)"
+elif grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
     "$KSU_FOLDER/kernel/Kconfig"; then
   echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n" >> "$DEFCONFIG"
-  echo "SUSFS: PRIORITY_UID_FILTER pinned off (NoMount owns getpriority/ioprio)"
+  echo "SUSFS: PRIORITY_UID_FILTER pinned off (not used by this FinaSU ref)"
 fi
 
 missing=0
