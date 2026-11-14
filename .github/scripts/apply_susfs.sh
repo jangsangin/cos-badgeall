@@ -243,7 +243,31 @@ if grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:spa
   echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n" >> "$DEFCONFIG"
   echo "SUSFS: PRIORITY_UID_FILTER pinned off (NoMount owns getpriority/ioprio)"
 fi
-
+# FinaSU's extension/susfs.c calls susfs_set_priority_uid_filter()
+# unconditionally, but susfs.h only declares it when the option is on.
+# With the option pinned off, provide a no-op so the glue still compiles.
+if grep -rqs 'susfs_set_priority_uid_filter' "$KSU_FOLDER/kernel"; then
+  python3 -I - include/linux/susfs.h <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8", errors="ignore").read().split("\n")
+stub = [
+ "#ifndef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER",
+ "#define susfs_set_priority_uid_filter(arg) do { (void)(arg); } while (0)",
+ "#endif",
+]
+for i in range(len(lines) - 1, -1, -1):
+    if lines[i].startswith("#endif"):
+        lines[i:i] = stub
+        break
+else:
+    sys.exit("no #endif in susfs.h")
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+PY
+  grep -q 'define susfs_set_priority_uid_filter' include/linux/susfs.h \
+    || { echo "::error::could not stub susfs_set_priority_uid_filter"; exit 1; }
+  echo "stubbed susfs_set_priority_uid_filter (option off, FinaSU calls it unconditionally)"
+fi
 missing=0
 while IFS= read -r line; do
   sym="${line%%=*}"; sym="${sym#CONFIG_}"
