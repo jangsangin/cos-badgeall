@@ -230,44 +230,21 @@ CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 EOF
 
-# SUSFS gained PRIORITY_UID_FILTER on 2026-11-01, upstream default y: it hides
-# user-defined uids from getpriority/setpriority/ioprio_get/ioprio_set for every
-# process with uid >= 10000. NoMount already closes that oracle (uidconceal, plus
-# the fgetpriority LKM), so a second filter on the same four syscalls is duplicate
-# coverage and is pinned off rather than left to its default.
+# SUSFS v2.4.0 added PRIORITY_UID_FILTER (Kconfig default y). It has to stay ON:
+# fs/susfs.c defines susfs_switch_to_ksu_domain() and susfs_restore_creds()
+# outside every #ifdef and only the priority-filter code uses them, so with the
+# option off the header drops the prototypes (FinaSU's extension/susfs.c then
+# fails with an implicit declaration) and the unused functions break fs/susfs.o
+# (see FinaSU docs/susfs-kernel-contract.md). The uid list is pushed from user
+# space and ksud/Manager do not do that yet, so the filter stays empty.
 #
-# Conditional because the check below rejects a symbol this fork does not define,
-# and BakaSU has not synced the option yet. A no-op until it does.
+# Conditional because older BakaSU-style trees do not define the option.
 if grep -qE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' \
     "$KSU_FOLDER/kernel/Kconfig"; then
-  echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n" >> "$DEFCONFIG"
-  echo "SUSFS: PRIORITY_UID_FILTER pinned off (NoMount owns getpriority/ioprio)"
+  echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$DEFCONFIG"
+  echo "SUSFS: PRIORITY_UID_FILTER enabled (required by the v2.4.0 kernel patch)"
 fi
-# FinaSU's extension/susfs.c calls susfs_set_priority_uid_filter()
-# unconditionally, but susfs.h only declares it when the option is on.
-# With the option pinned off, provide a no-op so the glue still compiles.
-if grep -rqs 'susfs_set_priority_uid_filter' "$KSU_FOLDER/kernel"; then
-  python3 -I - include/linux/susfs.h <<'PY'
-import sys
-p = sys.argv[1]
-lines = open(p, encoding="utf-8", errors="ignore").read().split("\n")
-stub = [
- "#ifndef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER",
- "#define susfs_set_priority_uid_filter(arg) do { (void)(arg); } while (0)",
- "#endif",
-]
-for i in range(len(lines) - 1, -1, -1):
-    if lines[i].startswith("#endif"):
-        lines[i:i] = stub
-        break
-else:
-    sys.exit("no #endif in susfs.h")
-open(p, "w", encoding="utf-8").write("\n".join(lines))
-PY
-  grep -q 'define susfs_set_priority_uid_filter' include/linux/susfs.h \
-    || { echo "::error::could not stub susfs_set_priority_uid_filter"; exit 1; }
-  echo "stubbed susfs_set_priority_uid_filter (option off, FinaSU calls it unconditionally)"
-fi
+
 missing=0
 while IFS= read -r line; do
   sym="${line%%=*}"; sym="${sym#CONFIG_}"
