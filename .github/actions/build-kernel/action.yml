@@ -2377,7 +2377,14 @@ runs:
             || { echo "::error::${sym} must remain enabled for the Android app sandbox"; exit 1; }
         done
 
+        # CONFIG_KSU is always required. The optional symbols are only required when
+        # the KSU source actually defines them (FinaSU does not ship MULTI_MANAGER/TOOLKIT).
+        KSU_KCONFIG="$COMMON_KERNEL_FOLDER/drivers/kernelsu/Kconfig"
         for sym in CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_TOOLKIT_SUPPORT; do
+          if [ "$sym" != "CONFIG_KSU" ] && ! grep -qE "^[[:space:]]*config ${sym#CONFIG_}[[:space:]]*$" "$KSU_KCONFIG" 2>/dev/null; then
+            echo "ℹ️  ${sym} is not defined by this KSU source; skipping check"
+            continue
+          fi
           grep -q "^${sym}=y" "$OUT/.config" \
             || { echo "::error::${sym} was dropped by olddefconfig (not defined by the KSU source?)"; exit 1; }
         done
