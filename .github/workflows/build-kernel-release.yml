@@ -44,7 +44,7 @@ on:
         description: 'Enter FinaSU build json. hash = release (latest release tag, pairs with the Release APK manager), or any branch, tag or sha in LyraVoid/FinaSU.'
         required: true
         type: string
-        default: '[{"type":"FINASU","hash":"release"}]'
+        default: '[{"type":"FINASU","hash":"master"}]'
       optimize_level:
         description: "Compiler optimization level"
         required: true
