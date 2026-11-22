@@ -1077,6 +1077,16 @@ runs:
         echo "✅ FinaSU added (commit: ${KSU_COMMIT_SHA:0:8})"
         echo "::endgroup::"
 
+    - name: Trust official FinaSU manager cert
+      if: ${{ inputs.ksu_type == 'FINASU' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_WORKSPACE/.github/scripts/finasu_trust_cert.py" \
+          "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kbuild" \
+          0x02cc \
+          2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
+
     - name: Apply SUSFS
       if: ${{ env.SUSFS_ON == 'true' }}
       shell: bash
