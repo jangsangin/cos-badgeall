@@ -62,15 +62,10 @@ inputs:
     type: boolean
     default: true
   susfs_ref:
-    description: 'simonpunk/susfs4ksu ref to patch SUSFS into the kernel from. auto = the gki-<android>-<kernel> branch of each device, a branch/tag/40-char SHA pins it, empty = build without SUSFS. It goes in after the NoMount stack; hunks that no longer fit are re-anchored by .github/scripts/susfs_patch_surgery.py and the NoMount verifier runs again afterwards.'
+    description: 'simonpunk/susfs4ksu ref to patch SUSFS into the kernel from. auto = the gki-<android>-<kernel> branch of each device, a branch/tag/40-char SHA pins it, empty = build without SUSFS. Hunks that no longer fit are re-anchored by .github/scripts/susfs_patch_surgery.py.'
     required: false
     type: string
     default: auto
-  nomount_ref:
-    description: 'NoMount-Suite branch/ref to source the Prism engine src + patches from (default main; set a branch to validate it before it is released). The engine ships inside the Suite repo, under hookless/.'
-    required: false
-    type: string
-    default: main
   patches_ref:
     description: 'kernel_patches branch/ref to source the _ghost/_hook/_pathhide cloaks and the apply script from (default main; set a test branch to validate before merge)'
     required: false
@@ -122,6 +117,9 @@ outputs:
   zip_name:
     description: 'Name of the generated flashable ZIP'
     value: ${{ steps.create_zip.outputs.zip_name }}
+  nm_shim_zip_name:
+    description: 'Name of the generated nm CLI shim module ZIP (see .github/scripts/nm_cli_shim)'
+    value: ${{ steps.build_nm_shim.outputs.nm_shim_zip_name }}
 
 runs:
   using: 'composite'
@@ -181,7 +179,6 @@ runs:
         kernel_version="$OP_KERNEL_VERSION"
         os_version="$OP_OS_VERSION"
         hmbird="$OP_HMBIRD"
-        nms="$OP_NMS"
         opt="$OP_OPT"
         bbg="$OP_BBG"
         bbr="$OP_BBR"
@@ -263,12 +260,6 @@ runs:
           errors+=("Input 'hmbird' cannot be empty")
         elif [[ "$hmbird" != "true" && "$hmbird" != "false" ]]; then
           errors+=("Input 'hmbird' contains invalid characters. Allowed: 'true' or 'false'. Got: '$hmbird'")
-        fi
-        
-        if [[ -z "$nms" ]]; then
-          errors+=("Input 'NMS' cannot be empty")
-        elif [[ "$nms" != "true" && "$nms" != "false" ]]; then
-          errors+=("Input 'NMS' contains invalid characters. Allowed: 'true' or 'false'. Got: '$nms'")
         fi
         
         if [[ -z "$opt" ]]; then
@@ -1012,14 +1003,33 @@ runs:
           [ -f "KernelSU/kernel/$f" ] || { echo "::error::FinaSU kernel/$f missing; layout changed"; exit 1; }
         done
 
-        # Pin the version: the Kbuild heuristic reads `rev-parse --abbrev-ref HEAD`,
-        # which is "HEAD" on a detached checkout.
-        if grep -q 'BASE_BRANCH' KernelSU/kernel/Kbuild && ! grep -q '^# CI: deterministic KSU_VERSION' KernelSU/kernel/Kbuild; then
+        # Pin the "@HEAD" part of the displayed version string (Manager's
+        # "커널 빌드" field, e.g. "v1.7.0-a85c03ab@HEAD"). FinaSU's own
+        # kernel/Kbuild derives it as:
+        #   KSU_VERSION_BRANCH := $(shell ... git rev-parse --abbrev-ref HEAD)
+        #   KSU_VERSION_FULL   := v$(KSU_VERSION_TAG)-$(KSU_VERSION_SHA)@$(KSU_VERSION_BRANCH)
+        # `--abbrev-ref HEAD` literally prints "HEAD" once this checkout above
+        # has detached onto a specific ref, so every build shows "@HEAD"
+        # instead of something meaningful.
+        #
+        # (The block this replaced checked for a `BASE_BRANCH` marker and
+        # injected `KSU_VERSION`/`KSU_VERSION_TAG` overrides; neither name
+        # appears in FinaSU's current Kbuild, so it silently never ran, and
+        # even if it had, appending a plain `:=` after KSU_VERSION_FULL was
+        # already computed wouldn't have changed that string anyway.)
+        #
+        # Fix: append a *later* assignment of KSU_VERSION_BRANCH -- Make
+        # evaluates `:=` lines in file order and a later one simply replaces
+        # the earlier value -- with a fixed label, then redo the
+        # KSU_VERSION_FULL computation so it picks up the new label (its own
+        # `:=` already captured "HEAD" and won't update on its own).
+        if ! grep -q '^# CI: pin KSU_VERSION_BRANCH' KernelSU/kernel/Kbuild; then
+          BRANCH_LABEL="leSeraphim"
           {
             echo ''
-            echo '# CI: deterministic KSU_VERSION'
-            echo "KSU_VERSION := $KSU_VERSION"
-            echo "KSU_VERSION_TAG := \"$TAG_NAME\""
+            echo '# CI: pin KSU_VERSION_BRANCH'
+            echo "KSU_VERSION_BRANCH := $BRANCH_LABEL"
+            echo 'KSU_VERSION_FULL := v$(if $(KSU_VERSION_TAG),$(KSU_VERSION_TAG),unknown)-$(KSU_VERSION_SHA)@$(KSU_VERSION_BRANCH)'
           } >> KernelSU/kernel/Kbuild
         fi
 
@@ -1067,83 +1077,6 @@ runs:
         echo "✅ FinaSU added (commit: ${KSU_COMMIT_SHA:0:8})"
         echo "::endgroup::"
 
-    # With the dynamic manager on (upstream default) the kernel answers the
-    # manager's version query with the value stored in /data/adb/ksu/.dynamic_manager
-    # at registration time, so an old manager's version sticks forever. Turn it
-    # off, but only after the trusted manager signature has been moved to the
-    # FinaSU certificate; otherwise the manager would show as "not installed".
-    # Any failure here leaves the build exactly as it was before this step.
-    - name: FinaSU static manager (no dynamic manager)
-      shell: bash
-      if: ${{ inputs.ksu_type == 'FINASU' }}
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        set -uo pipefail
-        echo "::group::FinaSU static manager"
-        skip() { echo "::warning title=FinaSU static manager::$1; keeping the dynamic manager"; echo "::endgroup::"; exit 0; }
-
-        KBUILD="$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kbuild"
-        KCONFIG="$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kconfig"
-        grep -q '^config KSU_DYNAMIC_MANAGER' "$KCONFIG" || skip "no KSU_DYNAMIC_MANAGER option in this FinaSU"
-
-        rel="$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
-          https://api.github.com/repos/LyraVoid/FinaSU/releases/latest)" || skip "cannot read the FinaSU latest release"
-        url="$(jq -r '[.assets[] | select(.name | endswith(".apk")) | .browser_download_url] as $a
-          | ($a | map(select(test("arm64";"i"))) | first) // ($a | first) // empty' <<<"$rel")"
-        [ -n "$url" ] || skip "latest FinaSU release has no APK"
-        APK="$(mktemp --suffix=.apk)"
-        curl -fsSL --retry 3 -o "$APK" "$url" || skip "cannot download the FinaSU manager APK"
-
-        CERT="$(python3 "$GITHUB_WORKSPACE/.github/scripts/extract_manager_cert.py" "$APK" | head -n1)"
-        [ -n "$CERT" ] || skip "no signing certificate found in the APK"
-        read -r CERT_SIZE CERT_SHA <<<"$CERT"
-        echo "FinaSU manager cert: $CERT_SIZE $CERT_SHA"
-
-        cp "$KBUILD" "$KBUILD.orig"
-        python3 "$GITHUB_WORKSPACE/.github/scripts/finasu_trust_cert.py" "$KBUILD" "$CERT_SIZE" "$CERT_SHA" \
-          || { mv "$KBUILD.orig" "$KBUILD"; echo "--- Kbuild lines mentioning EXPECTED/MANAGER:"; grep -nE 'EXPECTED|MANAGER' "$KBUILD" | head -30; skip "could not patch the trusted manager signature in Kbuild"; }
-        diff -u "$KBUILD.orig" "$KBUILD" || true
-        rm -f "$KBUILD.orig"
-
-        DEFCONFIG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
-        sed -i '/^CONFIG_KSU_DYNAMIC_MANAGER=/d;/^# CONFIG_KSU_DYNAMIC_MANAGER is not set/d' "$DEFCONFIG"
-        echo 'CONFIG_KSU_DYNAMIC_MANAGER=n' >> "$DEFCONFIG"
-        echo "✅ trusted manager = FinaSU certificate, CONFIG_KSU_DYNAMIC_MANAGER=n"
-        echo "::endgroup::"
-
-    - name: Apply NoMount (hookless) Patch
-      if: ${{ env.OP_NMS == 'true' }}
-      shell: bash
-      env:
-        NOMOUNT_REF: ${{ inputs.nomount_ref }}
-      run: |
-        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" hookless
-
-    - name: Record NoMount Version
-      if: ${{ env.OP_NMS == 'true' }}
-      shell: bash
-      run: |
-        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" record-version
-        # `hook` (KernelSU-side selinux/avc patches) is intentionally skipped:
-        # FinaSU ships its own selinux_hide and generation tracking.
-        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" ghost
-        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide
-
-    # Every family is applied at fuzz 0, but `patch` still exits 0 when a hunk
-    # lands at an offset -- and an offset can put a guard inside the wrong
-    # function. That is not hypothetical: ghost_notdir.patch sat in
-    # path_parentat() instead of path_lookupat() for four kernel versions with
-    # every build green. do_verify() asserts per family that each guard is
-    # inside the function it names, so a mislanded hunk fails the build here
-    # rather than shipping a cloak with a hole in it.
-    - name: Verify NoMount stack
-      if: ${{ env.OP_NMS == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify hookless pathhide ghost
-
     - name: Apply SUSFS
       if: ${{ env.SUSFS_ON == 'true' }}
       shell: bash
@@ -1151,10 +1084,6 @@ runs:
         set -euo pipefail
         echo "::group::Apply SUSFS"
         bash "$GITHUB_WORKSPACE/.github/scripts/apply_susfs.sh"
-        if [ "${{ env.OP_NMS }}" = true ]; then
-          # hook/seqno are skipped for FinaSU; re-verify the VFS families only.
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify hookless pathhide ghost
-        fi
         echo "::endgroup::"
 
     - name: FinaSU SUSFS verify and post fixes
@@ -1919,7 +1848,7 @@ runs:
         sed -i 's/750000ULL/700000ULL/g; s/0\.75 msec/0.70 msec/g' kernel/sched/fair.c
 
         # -F3, NOT -F0. A pristine-tree scan said all 82 trees apply at -F0 with zero
-        # rejects, but that measurement cannot predict CI: KSU/SUSFS/NoMount edit
+        # rejects, but that measurement cannot predict CI: KSU/SUSFS edit
         # fair.c/core.c BEFORE this step, so legitimate context drift needs fuzz.
         # -F0 rejected 6.12 hunk #9 (fair.c:1353) on trees that build fine with -F3.
         # Fuzz is kept, and misplacement is caught by the brace-depth assertions
@@ -2449,10 +2378,6 @@ runs:
           echo "✅ AutoFDO enabled (CONFIG_AUTOFDO_CLANG=y)"
         fi
 
-        if [ "$OP_NMS" = true ]; then
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" assert-config
-        fi
-        
         KCFLAGS="$KCFLAGS -Wno-error -pipe ${KCFLAGS_EXTRA}"
         KCPPFLAGS="$KCPPFLAGS -DCONFIG_OPTIMIZE_INLINING"
         
@@ -2723,6 +2648,16 @@ runs:
         echo "   SHA256: $ZIP_SHA256"
         echo "::endgroup::"
 
+    - name: Build nm CLI Shim
+      id: build_nm_shim
+      shell: bash
+      run: |
+        set -euo pipefail
+        NM_SHIM_ZIP="$ARTIFACTS_FOLDER/nm_cli_shim.zip"
+        bash "$GITHUB_ACTION_PATH/../../scripts/nm_cli_shim/build_nm_shim.sh" "$NM_SHIM_ZIP"
+        echo "nm_shim_zip_name=nm_cli_shim.zip" >> "$GITHUB_OUTPUT"
+        echo "NM_SHIM_ZIP_NAME=nm_cli_shim.zip" >> "$GITHUB_ENV"
+
     - name: Final Build Summary
       shell: bash
       run: |
@@ -2741,9 +2676,6 @@ runs:
           echo "Build Host: ${{ env.BUILD_HOST }}"
           echo "FinaSU Version: ${KSUVER:-unknown}"
           echo "FinaSU commit SHA: ${KSU_SHA:-unknown}"
-          if [ "${{ env.OP_NMS }}" = true ]; then
-            echo "NoMount Version: ${NMVER:-unknown}"
-          fi
           if [ "${{ env.SUSFS_ON }}" = true ]; then
             echo "SUSFS Version: ${SUSVER:-unknown}"
             echo "SUSFS commit SHA: ${SUSFS_COMMIT_SHA:-unknown}"
@@ -2780,7 +2712,6 @@ runs:
         
         SUM_HEAD="🎯 <b>${{ env.OP_MODEL }}</b> — ${{ steps.save_metadata.outputs.kernel_version }}"
         SUM_HEAD="${SUM_HEAD} · ⚡FinaSU ${KSUVER:-?}"
-        if [ "${{ env.OP_NMS }}" = true ]; then SUM_HEAD="${SUM_HEAD} · NoMount ${NMVER:-?}"; fi
         if [ "${{ env.SUSFS_ON }}" = true ]; then SUM_HEAD="${SUM_HEAD} · SUSFS ${SUSVER:-?}"; fi
         SUM_HEAD="${SUM_HEAD} · ⏱ ${{ steps.collect_stats.outputs.build_time }}s"
         if [ "${{ steps.collect_stats.outputs.warnings_count }}" != "0" ]; then
@@ -2809,9 +2740,6 @@ runs:
             echo "| **FinaSU Commit** | unknown |"
           fi
           
-          if [ "${{ env.OP_NMS }}" = true ]; then
-            echo "| **NoMount Version** | ${NMVER:-unknown} |"
-          fi
           if [ "${{ env.SUSFS_ON }}" = true ]; then
             echo "| **SUSFS Version** | ${SUSVER:-unknown} |"
             echo "| **SUSFS Commit** | [\`${SUSFS_COMMIT_SHA:0:8}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_COMMIT_SHA}) |"
@@ -2882,6 +2810,16 @@ runs:
       with:
         name: ${{ env.ZIP_NAME }}
         path: ${{ env.ARTIFACTS_FOLDER }}/${{ env.ZIP_NAME }}
+        archive: false
+        compression-level: 0
+        retention-days: 90
+
+    - name: Upload nm CLI Shim
+      if: success() && steps.build_nm_shim.conclusion == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.NM_SHIM_ZIP_NAME }}
+        path: ${{ env.ARTIFACTS_FOLDER }}/${{ env.NM_SHIM_ZIP_NAME }}
         archive: false
         compression-level: 0
         retention-days: 90
