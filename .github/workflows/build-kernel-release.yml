@@ -12,7 +12,7 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.inputs.make_release == 'true' && 'release' || 'test' }}-${{ github.ref
-    }}-${{ github.event.inputs.nomount_ref }}-${{ github.event.inputs.op_target_model || github.event.inputs.op_model }}
+    }}-${{ github.event.inputs.op_target_model || github.event.inputs.op_model }}
   cancel-in-progress: ${{ github.event.inputs.make_release != 'true' }}
 
 on:
@@ -44,7 +44,7 @@ on:
         description: 'Enter FinaSU build json. hash = release (latest release tag, pairs with the Release APK manager), or any branch, tag or sha in LyraVoid/FinaSU.'
         required: true
         type: string
-        default: '[{"type":"FINASU","hash":"master"}]'
+        default: '[{"type":"FINASU","hash":"release"}]'
       optimize_level:
         description: "Compiler optimization level"
         required: true
@@ -99,18 +99,13 @@ on:
         required: false
         type: string
         default: auto
-      nomount_ref:
-        description: 'NoMount-Suite branch/ref for the Prism engine src + patches (default main; set a branch to validate it before it is released). The engine ships inside the Suite repo, under hookless/.'
-        required: false
-        type: string
-        default: main
       patches_ref:
         description: 'kernel_patches branch/ref for the _ghost/_hook/_pathhide cloaks and the apply script (default main; set a branch to validate before merge)'
         required: false
         type: string
         default: main
       spoof_config_gz:
-        description: 'Report a stock config at /proc/config.gz instead of the real one (hides CONFIG_NOMOUNT, KSU, SUSFS, ADIOS). config = per device config stock_config key, on = every device built, off = never.'
+        description: 'Report a stock config at /proc/config.gz instead of the real one (hides KSU, SUSFS, ADIOS). config = per device config stock_config key, on = every device built, off = never.'
         required: false
         type: choice
         options: [config, 'on', 'off']
@@ -122,10 +117,8 @@ jobs:
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       device_count: ${{ steps.set-matrix.outputs.count }}
-      active_gki_keys: ${{ steps.set-matrix.outputs.active_gki_keys }}
       ksu_resolved_hash:    ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
       ksu_options_normalized: ${{ steps.set-matrix.outputs.ksu_options_normalized }}
-      nomount_version: ${{ steps.set-matrix.outputs.nomount_version }}
       susfs_version: ${{ steps.set-matrix.outputs.susfs_version }}
       susfs_plan: ${{ steps.set-matrix.outputs.susfs_plan }}
     env:
@@ -319,44 +312,6 @@ jobs:
           echo "ksu_resolved_hash=$resolved_sha" >> "$GITHUB_OUTPUT"
           
           merged_matrix=$(echo "$merged_matrix" | jq  --arg resolved_sha "$resolved_sha" 'map(.ksu_resolved_hash = $resolved_sha)')
-          
-          mapfile -t active_keys < <(
-            echo "$merged_matrix" \
-              | jq -r '.[] | select(.NMS == true) | "\(.android_version)-\(.kernel_version)"' \
-              | sort -u
-          )
-
-          echo "🔍 NoMount (hookless) enabled for: ${active_keys[*]:-none}"
-
-          active_gki_keys_csv=$(IFS=','; echo "${active_keys[*]:-}")
-          echo "active_gki_keys=$active_gki_keys_csv" >> "$GITHUB_OUTPUT"
-
-          NM_HDR_URL="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/${{ inputs.nomount_ref || 'main' }}/hookless/src/nomount.h"
-          nomount_version="unknown"
-
-          for attempt in 1 2 3; do
-            hdr="$(curl -fsSL --max-time 30 "$NM_HDR_URL" || true)"
-            if [ -n "$hdr" ]; then
-              nomount_version="$(printf '%s\n' "$hdr" \
-                | sed -n 's/^#define[[:space:]]\+NM_MODULE_VERSION[[:space:]]\+"\([^"]*\)".*/\1/p' \
-                | head -n1)"
-              if [ -n "$nomount_version" ]; then
-                break
-              fi
-            fi
-            nomount_version="unknown"
-            echo "  ⚠️  Attempt $attempt: could not read NM_MODULE_VERSION, retrying..."
-            sleep 5
-          done
-
-          echo "  ✅ NoMount version: $nomount_version"
-
-          if [ "${{ inputs.make_release }}" = "true" ] && [ "$nomount_version" = "unknown" ]; then
-            echo "::error::Could not read NM_MODULE_VERSION from NoMount-Suite@${{ inputs.nomount_ref || 'main' }}. Cannot proceed with release."
-            exit 1
-          fi
-
-          echo "nomount_version=$nomount_version" >> "$GITHUB_OUTPUT"
 
           SUSFS_REF='${{ inputs.susfs_ref }}'
           # An empty susfs_ref means no SUSFS, but a workflow_dispatch string
@@ -454,8 +409,6 @@ jobs:
             echo "| 🧠 BORE scheduler | ${{ inputs.enable_bore && '✅' || '❌' }}${{ inputs.enable_bore && (inputs.bore_default_on && ' · active at boot' || ' · dormant, /proc/sys/kernel/sched_bore') || '' }} |"
             echo "| ⚡ Codegen | AutoFDO + MLGO applied automatically wherever the tree ships a profile and the toolchain carries the model |"
             echo ""
-            echo ""
-            echo "**NoMount (hookless)** — \`Bouteillepleine/NoMount-Suite\`, version \`${{ steps.set-matrix.outputs.nomount_version }}\`"
             echo ""
             echo "**SUSFS** — \`simonpunk/susfs4ksu\` · "'${{ steps.set-matrix.outputs.susfs_plan }}'
             echo ""
@@ -672,7 +625,6 @@ jobs:
           spoof_config_gz: ${{ inputs.spoof_config_gz || 'config' }}
           clean: ${{ inputs.clean_build }}
           debug: ${{ inputs.debug }}
-          nomount_ref: ${{ inputs.nomount_ref }}
           patches_ref: ${{ inputs.patches_ref }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -863,8 +815,7 @@ jobs:
       REPO_OWNER: ${{ github.repository_owner }}
       REPO_NAME: ${{ github.event.repository.name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      NOMOUNT_VERSION: ${{ needs.set-op-model.outputs.nomount_version }}
-      RELEASE_NAME: 'FinaSU 📦 NoMount (v${{ needs.set-op-model.outputs.nomount_version }})'
+      KSU_SHA: ${{ needs.set-op-model.outputs.ksu_resolved_hash }}
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v6
@@ -873,7 +824,12 @@ jobs:
 
       - name: 🏷️ Generate and Create New Tag
         run: |
-          TAG_BASE="nm${NOMOUNT_VERSION}"
+          # Tag base used to be the NoMount Suite module version (since that
+          # add-on's own compatibility was what actually gated a release); now
+          # that NoMount Suite is gone, key it on the FinaSU commit instead.
+          KSU_SHORT_SHA="${KSU_SHA:0:8}"
+          TAG_BASE="finasu${KSU_SHORT_SHA}"
+          echo "RELEASE_NAME=FinaSU 📦 Kernel Release (${KSU_SHORT_SHA})" >> $GITHUB_ENV
 
           # Highest -rN already taken, across BOTH tag refs AND release tag_names
           # (drafts included), paginated.
@@ -888,9 +844,6 @@ jobs:
           # --paginate because both endpoints stop at 30 per page. At five tags
           # that was academic; it stops being academic silently, on whichever
           # release crosses the boundary.
-          #
-          # TAG_BASE is escaped for sed: it contains dots, and an unescaped
-          # `nm1.30.0` would also match `nm1X30Y0`.
           TB_RE=$(printf '%s' "$TAG_BASE" | sed 's/[.[\*^$]/\\&/g')
 
           LATEST_N=$( { gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/tags"     --jq '.[].name'
@@ -909,50 +862,9 @@ jobs:
           merge-multiple: true
           skip-decompress: true
 
-      - name: 📦 Mirror the NoMount Suite add-on into this release
+      - name: 🧹 Drop the ccache artifact from the release
         shell: bash
-        run: |
-          set -euo pipefail
-
-          rm -f ./downloaded-artifacts/ccache-binary.zip
-
-          MOD_REPO="Bouteillepleine/NoMount-Suite"
-          MOD_JSON=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${MOD_REPO}/releases/latest" 2>/dev/null || true)
-          MOD_ASSET=$(printf '%s' "$MOD_JSON" | grep -oE '"name": *"00_NoMount-Module-[^"]+\.zip"' | head -1 | sed 's/.*"\(00_NoMount[^"]*\)"/\1/' || true)
-          MOD_URL=$(printf '%s' "$MOD_JSON" | grep -oE '"browser_download_url": *"[^"]*/00_NoMount-Module-[^"]+\.zip"' | head -1 | sed 's/.*: *"//; s/"$//' || true)
-
-          MOD_MIRRORED=false
-          if [ -n "$MOD_ASSET" ] && [ -n "$MOD_URL" ]; then
-            if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 \
-                 "$MOD_URL" -o "./downloaded-artifacts/${MOD_ASSET}" && \
-               [ -s "./downloaded-artifacts/${MOD_ASSET}" ] && \
-               unzip -tqq "./downloaded-artifacts/${MOD_ASSET}"; then
-              MOD_MIRRORED=true
-              echo "✅ mirrored $MOD_ASSET ($(stat -c%s "./downloaded-artifacts/${MOD_ASSET}") bytes)"
-            else
-              rm -f "./downloaded-artifacts/${MOD_ASSET}"
-              echo "::warning::Could not download ${MOD_ASSET} from ${MOD_REPO}; the release will link the Suite's own page instead."
-            fi
-          fi
-
-          if [ -z "$MOD_ASSET" ]; then
-            MOD_VER=$(curl -fsSL "https://raw.githubusercontent.com/${MOD_REPO}/main/module/module.prop" 2>/dev/null | awk -F= '/^version=/{print $2}' || true)
-            MOD_VER="${MOD_VER:-v1.0.5}"
-            MOD_ASSET="00_NoMount-Module-${MOD_VER}.zip"
-          fi
-          if [ -z "$MOD_URL" ]; then
-            MOD_URL="${{ github.server_url }}/${MOD_REPO}/releases/latest"
-            echo "::warning::Could not read the NoMount Suite asset URL from ${MOD_REPO}; linking the releases page instead."
-          fi
-          MOD_VER=$(printf '%s' "$MOD_ASSET" | sed 's/^00_NoMount-Module-//; s/\.zip$//')
-
-          {
-            echo "MOD_REPO=$MOD_REPO"
-            echo "MOD_ASSET=$MOD_ASSET"
-            echo "MOD_URL=$MOD_URL"
-            echo "MOD_VER=$MOD_VER"
-            echo "MOD_MIRRORED=$MOD_MIRRORED"
-          } >> "$GITHUB_ENV"
+        run: rm -f ./downloaded-artifacts/ccache-binary.zip
 
       - name: 📥 Fetch the FinaSU manager APK
         shell: bash
@@ -1024,8 +936,8 @@ jobs:
             {
               echo "## ${os}"
               echo ""
-              echo "| Device | Kernel | Root | NoMount | Download | SHA256 |"
-              echo "|---|---|---|---|---|---|"
+              echo "| Device | Kernel | Root | Download | SHA256 |"
+              echo "|---|---|---|---|---|"
             } >> 00_DOWNLOADS.md
 
             for file in "${files[@]}"; do
@@ -1041,13 +953,11 @@ jobs:
               ksu_type="${parts[3]:-unknown}"
               ksu_ver="${parts[4]:-unknown}"
 
-              nm_ver="${NOMOUNT_VERSION:-unknown}"
-
               sha="$(sha256sum "$file" | awk '{print $1}')"
               short_sha="${sha:0:12}"
               asset_url="${{ github.server_url }}/${{ github.repository }}/releases/download/${{ env.NEW_TAG }}/${name}"
 
-              echo "| \`${model}\` | \`${kernel_version}\` | \`${ksu_type}-${ksu_ver}\` | \`${nm_ver}\` | [Download](${asset_url}) | \`${short_sha}...\` |" >> 00_DOWNLOADS.md
+              echo "| \`${model}\` | \`${kernel_version}\` | \`${ksu_type}-${ksu_ver}\` | [Download](${asset_url}) | \`${short_sha}...\` |" >> 00_DOWNLOADS.md
             done
 
             echo "" >> 00_DOWNLOADS.md
@@ -1105,9 +1015,8 @@ jobs:
               kernel_version="${parts[2]}"
               ksu_type="${parts[3]}"
               ksu_ver="${parts[4]}"
-              nm_ver="${NOMOUNT_VERSION:-unknown}"
               full_model="${model}_${os_version}_${kernel_version}"
-              device_info["$full_model"]="$model|$os_version|$kernel_version|$ksu_type|$ksu_ver|$nm_ver|$zipname"
+              device_info["$full_model"]="$model|$os_version|$kernel_version|$ksu_type|$ksu_ver|$zipname"
             fi
           done
           
@@ -1117,18 +1026,6 @@ jobs:
           
           OPTIMIZE_LEVEL="${{ inputs.optimize_level }}"
           CLEAN_BUILD="${{ inputs.clean_build }}"
-          
-          
-          
-          echo "NoMount Suite asset: $MOD_ASSET"
-          echo "NoMount Suite URL:   $MOD_URL"
-          echo "NoMount Suite mirrored into this release: $MOD_MIRRORED"
-
-          if [ "$MOD_MIRRORED" = "true" ]; then
-            MOD_GET="Download \`$MOD_ASSET\` from the **Assets** below (it is the first entry)."
-          else
-            MOD_GET="Download \`$MOD_ASSET\` from the [NoMount Suite release](${MOD_URL})."
-          fi
 
           if [ "${{ inputs.enable_bore }}" = "true" ]; then
             if [ "${{ inputs.bore_default_on }}" = "true" ]; then BORE_STATE="compiled in and **active from boot**"; else BORE_STATE="compiled in but **dormant** — enable at \`/proc/sys/kernel/sched_bore\`"; fi
@@ -1136,32 +1033,18 @@ jobs:
             BORE_STATE="not built into this release"
           fi
           cat << EOF > release_notes.md
-          # FinaSU 📦 NoMount (v$NOMOUNT_VERSION)
-          
-          **A custom OnePlus kernel + a mountless hiding add-on.** Two downloads: flash the kernel, then add the module on top.
+          # ${{ env.RELEASE_NAME }}
+
+          **A custom OnePlus kernel with FinaSU built in.**
 
           ---
 
-          ## 🧩 This release is **three** things
+          ## 🧩 This release is **two** things
 
           | | Download | Where it's from | How to install |
           |---|---|---|---|
           | 1️⃣ **Kernel** | \`AK3_<device>_…zip\` (pick yours below) | built by this repo's CI | Kernel Flasher / FinaSU Manager |
           | 2️⃣ **FinaSU Manager** | $MGR_TABLE_ASSET | upstream CI, fetched at release time | $MGR_TABLE_HOW |
-          | 3️⃣ **NoMount Suite** | \`$MOD_ASSET\` | the separate [NoMount project](${{ github.server_url }}/${MOD_REPO}/releases/latest) | FinaSU Manager → Modules → Install from storage |
-
-          > The kernel has NoMount **compiled in but dormant** — the **NoMount Suite module activates it**. You need both.
-
-          ## 🔴 REQUIRED — Step 3: install NoMount Suite
-
-          After flashing the kernel and rebooting:
-
-          $MOD_GET
-
-          Then: FinaSU Manager → **Modules → Install from storage** → select \`$MOD_ASSET\` → **reboot**.
-
-          > _This copy of the Suite is pinned to \`$MOD_VER\` and does not update itself. The [NoMount project's own release](${{ github.server_url }}/${MOD_REPO}/releases/latest) is always current, and once installed the Suite offers its own in-app update._
-          > _One metamodule at a time: remove any existing metamodule and reboot before installing this one._
           EOF
 
           SUSFS_VER='${{ needs.set-op-model.outputs.susfs_version }}'
@@ -1206,7 +1089,7 @@ jobs:
 
           ## 📦 Built Devices (${#device_info[@]} total)
 
-          **Feature key:** 🐦 HMBIRD · 🫥 NoMount · 🚀 BBR · 🛡️ BBG · 🌐 TTL · 🧱 IP_SET & IPv6 NAT · 🔧 Unicode Fix · 💻 Droidspaces · 🔃 NTSync · 🧠 BORE
+          **Feature key:** 🐦 HMBIRD · 🚀 BBR · 🛡️ BBG · 🌐 TTL · 🧱 IP_SET & IPv6 NAT · 🔧 Unicode Fix · 💻 Droidspaces · 🔃 NTSync · 🧠 BORE
 
           > 6.12 kernels ship a leaner set (no BBG/Droidspaces/NTSync); SM8750/MT6991 devices add HMBIRD.
 
@@ -1225,25 +1108,24 @@ jobs:
           while IFS= read -r full_key; do
             [ -z "$full_key" ] && continue
             
-            IFS='|' read -r model os_ver kernel_ver _ _ _ zipfile <<< "${device_info["$full_key"]}"
+            IFS='|' read -r model os_ver kernel_ver _ _ zipfile <<< "${device_info["$full_key"]}"
             
             full_kv=$(echo "$kernel_ver" | sed 's/^[^-]*-//')
             possible_orig_model="${model}-${full_kv}"
             feature_flags=$(jq -r --arg MODEL "$model" --arg ORIG_MODEL "$possible_orig_model" --arg OS "$os_ver" '
               ([ .[] | select(.model == $ORIG_MODEL and .os_version == $OS) ][0]) //
               ([ .[] | select(.model == $MODEL      and .os_version == $OS) ][0]) |
-              "\(.hmbird // false)\t\(.NMS // false)\t\(.bbr // false)\t\(.bbr3 // false)\t\(.bbg // false)\t\(.ttl // false)\t\(.ip_set // false)\t\(.unicode // false)\t\(.ds // false)\t\(.ntsync // false)\t\(.uname // "")"
+              "\(.hmbird // false)\t\(.bbr // false)\t\(.bbr3 // false)\t\(.bbg // false)\t\(.ttl // false)\t\(.ip_set // false)\t\(.unicode // false)\t\(.ds // false)\t\(.ntsync // false)\t\(.uname // "")"
             ' <<< "$JSON_BUILD_DATA")
-            
+
             features=()
             if [[ -z "$feature_flags" ]]; then
               echo "Warning: No JSON entry found for model: $model" >&2
               features_str="N/A"
             else
-              IFS=$'\t' read -r hmbird nms bbr bbr3 bbg ttl ip_set unicode ds ntsync op_uname <<< "$feature_flags"
-              
+              IFS=$'\t' read -r hmbird bbr bbr3 bbg ttl ip_set unicode ds ntsync op_uname <<< "$feature_flags"
+
               [[ "$hmbird" == "true" ]] && features+=("🐦 HMBIRD")
-              [[ "$nms" == "true" ]] && features+=("🫥 NoMount")
               { [[ "$bbr" == "true" ]] || [[ "$bbr3" == "true" ]]; } && features+=("🚀 BBR")
               [[ "$bbg" == "true" ]] && features+=("🛡️ BBG")
               [[ "$ttl" == "true" ]] && features+=("🌐 TTL")
@@ -1294,7 +1176,7 @@ jobs:
           
           if [ ${#device_info[@]} -gt 0 ]; then
             first_entry=$(printf '%s\n' "${!device_info[@]}" | sort | head -n1)
-            IFS='|' read -r _ _ _ _ ksu_ver_global _ _ <<< "${device_info["$first_entry"]}"
+            IFS='|' read -r _ _ _ _ ksu_ver_global _ <<< "${device_info["$first_entry"]}"
           else
             echo "::error::No device info found!" >&2
             exit 1
@@ -1327,28 +1209,18 @@ jobs:
           | **FinaSU Version** | \`$ksu_ver_global\` |
           EOF
           cat << EOF >> release_notes.md
-          | **NoMount Version** | \`$NOMOUNT_VERSION\` |
           | **Optimization Level** | \`$OPTIMIZE_LEVEL\` |
           | **Clean Build** | $( [ "$CLEAN_BUILD" = "true" ] && echo "✅ Yes (no ccache)" || echo "❌ No (ccache enabled)" ) |
           | **Compiler** | Clang (version varies by device) |
-          
-          ### 📌 NoMount Source
-          
-          | Component | Source |
-          |-----------|--------|
-          | NoMount (hookless) | [\`Bouteillepleine/NoMount-Suite\`](https://github.com/Bouteillepleine/NoMount-Suite) |
-          
+
           ---
-          
+
           ## ✨ Features & Capabilities
-          
+
           ### 🔐 Root Management
           EOF
           cat << EOF >> release_notes.md
           - **FinaSU** - Kernel-level root solution
-          EOF
-          cat << EOF >> release_notes.md
-          - **NoMount $NOMOUNT_VERSION** - Mountless (hookless VFS) root hiding
           EOF
           if [[ "${ksu_ver_global:-0}" =~ ^[0-9]+$ ]] && [ "$ksu_ver_global" -lt 12884 ]; then
             cat << EOF >> release_notes.md
@@ -1357,7 +1229,6 @@ jobs:
           fi
           cat << EOF >> release_notes.md
           ### 🛡️ Hiding & Security
-          - **NoMount (hookless VFS redirection)** — modules served with **no mounts**, so there's no overlay/bind mount for a detector to find (`CONFIG_NOMOUNT=y`).
           - Ptrace-leak fix (kernels < 5.16), Unicode path fix.
           
           ### 🚀 Performance & Networking
@@ -1416,10 +1287,7 @@ jobs:
           2. Flash the ZIP to the active slot using Kernel Flasher.
           3. $MGR_INSTALL_LINE
           4. Open the FinaSU app.
-          5. In **FinaSU Manager**, install the **NoMount Suite** module (Modules → Install from storage → the NoMount Suite ZIP from this release). Remove any existing metamodule and reboot first if you have one.
-          6. Reboot the device.
-
-          > **NoMount is built into the kernel** and driven by the **NoMount Suite** metamodule (included in this release). Flash the kernel ZIP, flash NoMount Suite, then reboot — hiding is served **mountlessly**, with no overlay mounts.
+          5. Reboot the device.
 
           ---
           
@@ -1431,7 +1299,7 @@ jobs:
           
           ## 🙏 Credits
           
-          **FinaSU Team**, **NoMount** (Bouteillepleine & Contributors, on maxsteeel's original), **WildKernels**, **OnePlus** (kernel source), and community testers.
+          **FinaSU Team**, **WildKernels**, **OnePlus** (kernel source), and community testers.
           
           EOF
           

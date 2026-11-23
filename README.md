@@ -13,7 +13,7 @@ Actions → "Build and Release OnePlus Kernels" → Run workflow.
   equals the latest release commit.
 
 ## Features (per `configs/a16/OP15-*.json`)
-SUSFS (FinaSU native glue + simonpunk patch), NoMount (hookless, pathhide, ghost),
+SUSFS (FinaSU native glue + simonpunk patch),
 BBR/BBRv3, TTL, IP set, Unicode fix, NTSync, Droidspaces, Performance/opt OFF.
 Baseband Guard: `"bbg": false` by default (suspected boot-failure cause on some
 builds); set `"bbg": true` in the json to enable.
@@ -21,8 +21,9 @@ builds); set `"bbg": true` in the json to enable.
 ## Differences from the BakaSU builder
 - `Add FinaSU` step replaces `Add BakaSU` (clones LyraVoid/FinaSU, version =
   30000 + commits, symlinks `common/drivers/kernelsu`, dereferences `uapi`).
-- NoMount `hook` and `seqno` steps are skipped (they patch BakaSU-shaped
-  `rules.c`/`selinux_hide.c`; FinaSU has its own). VFS families still apply and are verified.
+- NoMount-Suite (Bouteillepleine/NoMount-Suite, the `hookless`/`pathhide`/`ghost`
+  kernel-source patch stack) is not built at all; FinaSU ships its own built-in
+  NoMount engine as a userspace driver instead (see LyraVoid/FinaSU).
 - `FinaSU SUSFS verify and post fixes` runs after SUSFS (ported from finagki), and
   selects `CONFIG_KSU_HOOK_SUSFS_INLINE` when FinaSU's checker passes.
 - Cron workflows (nms-canary, kernel monitor) removed.
