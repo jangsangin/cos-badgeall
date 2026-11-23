@@ -1077,15 +1077,50 @@ runs:
         echo "✅ FinaSU added (commit: ${KSU_COMMIT_SHA:0:8})"
         echo "::endgroup::"
 
-    - name: Trust official FinaSU manager cert
-      if: ${{ inputs.ksu_type == 'FINASU' }}
+    # With the dynamic manager on (upstream default) the kernel answers the
+    # manager's version query with the value stored in /data/adb/ksu/.dynamic_manager
+    # at registration time, so an old manager's version sticks forever. Turn it
+    # off, but only after the trusted manager signature has been moved to the
+    # FinaSU certificate; otherwise the manager would show as "not installed".
+    # Any failure here leaves the build exactly as it was before this step.
+    - name: FinaSU static manager (no dynamic manager)
       shell: bash
+      if: ${{ inputs.ksu_type == 'FINASU' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        set -euo pipefail
-        python3 "$GITHUB_WORKSPACE/.github/scripts/finasu_trust_cert.py" \
-          "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kbuild" \
-          0x02cc \
-          2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
+        set -uo pipefail
+        echo "::group::FinaSU static manager"
+        skip() { echo "::warning title=FinaSU static manager::$1; keeping the dynamic manager"; echo "::endgroup::"; exit 0; }
+
+        KBUILD="$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kbuild"
+        KCONFIG="$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kconfig"
+        grep -q '^config KSU_DYNAMIC_MANAGER' "$KCONFIG" || skip "no KSU_DYNAMIC_MANAGER option in this FinaSU"
+
+        rel="$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+          https://api.github.com/repos/LyraVoid/FinaSU/releases/latest)" || skip "cannot read the FinaSU latest release"
+        url="$(jq -r '[.assets[] | select(.name | endswith(".apk")) | .browser_download_url] as $a
+          | ($a | map(select(test("arm64";"i"))) | first) // ($a | first) // empty' <<<"$rel")"
+        [ -n "$url" ] || skip "latest FinaSU release has no APK"
+        APK="$(mktemp --suffix=.apk)"
+        curl -fsSL --retry 3 -o "$APK" "$url" || skip "cannot download the FinaSU manager APK"
+
+        CERT="$(python3 "$GITHUB_WORKSPACE/.github/scripts/extract_manager_cert.py" "$APK" | head -n1)"
+        [ -n "$CERT" ] || skip "no signing certificate found in the APK"
+        read -r CERT_SIZE CERT_SHA <<<"$CERT"
+        echo "FinaSU manager cert: $CERT_SIZE $CERT_SHA"
+
+        cp "$KBUILD" "$KBUILD.orig"
+        python3 "$GITHUB_WORKSPACE/.github/scripts/finasu_trust_cert.py" "$KBUILD" "$CERT_SIZE" "$CERT_SHA" \
+          || { mv "$KBUILD.orig" "$KBUILD"; echo "--- Kbuild lines mentioning EXPECTED/MANAGER:"; grep -nE 'EXPECTED|MANAGER' "$KBUILD" | head -30; skip "could not patch the trusted manager signature in Kbuild"; }
+        diff -u "$KBUILD.orig" "$KBUILD" || true
+        rm -f "$KBUILD.orig"
+
+        DEFCONFIG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        sed -i '/^CONFIG_KSU_DYNAMIC_MANAGER=/d;/^# CONFIG_KSU_DYNAMIC_MANAGER is not set/d' "$DEFCONFIG"
+        echo 'CONFIG_KSU_DYNAMIC_MANAGER=n' >> "$DEFCONFIG"
+        echo "✅ trusted manager = FinaSU certificate, CONFIG_KSU_DYNAMIC_MANAGER=n"
+        echo "::endgroup::"
 
     - name: Apply SUSFS
       if: ${{ env.SUSFS_ON == 'true' }}
