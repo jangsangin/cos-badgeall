@@ -16,7 +16,7 @@
   "hmbird": false,
   "stock_config": true,
   "opt": false,
-  "ds": false,
+  "ds": true,
   "bbg": true,
   "bbr": true,
   "bbr3": true,
