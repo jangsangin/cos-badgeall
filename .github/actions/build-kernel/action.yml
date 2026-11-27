@@ -558,6 +558,14 @@ runs:
             fi
           fi
         
+          # A requested compiler that failed to download must not silently fall
+          # back to the manifest clang (the build would look fine but use the
+          # wrong toolchain).
+          if [ "$CLANG_FOUND" = false ]; then
+            echo "::error::zyc_compiler was set but could not be downloaded/extracted: $OP_ZYC_COMPILER"
+            exit 1
+          fi
+
         elif [ -n "$OP_C_COMPILER" ]; then
           if [ -x "$CONFIG_FOLDER/$OP_C_COMPILER/clang" ]; then
             CLANG_BIN="$CONFIG_FOLDER/$OP_C_COMPILER"
@@ -1167,11 +1175,21 @@ runs:
         echo "::group::Add BBG LSM"
         cd "$KERNEL_PLATFORM_FOLDER"
         echo "Adding BBG..."
-        if ! wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash -s main; then
-          echo "::warning::BBG setup script failed, continuing anyway"
-        fi
+        ok=0
+        for attempt in 1 2 3 4 5; do
+          if curl -fsSL --retry 3 --connect-timeout 30 https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh | bash -s main; then
+            ok=1; break
+          fi
+          echo "BBG setup failed ($attempt/5), retrying..."
+          sleep $((attempt * 5))
+        done
+        # bbg=true was requested: fail instead of shipping a kernel without it.
+        [ "$ok" = 1 ] || { echo "::error::BBG setup script failed"; exit 1; }
+        [ -d common/security/baseband-guard ] || { echo "::error::common/security/baseband-guard missing after setup"; exit 1; }
         echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
         sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
+        grep -q baseband_guard common/security/Kconfig || { echo "::error::baseband_guard not added to LSM list"; exit 1; }
+        grep -n baseband_guard common/security/Kconfig
 
         echo "✅ BBG LSM added"
         echo "::endgroup::"
@@ -2157,6 +2175,9 @@ runs:
         set +u
         source "$KERNEL_PLATFORM_FOLDER/build/kernel/_setup_env.sh" 2>/dev/null || true
         set -u
+        # _setup_env.sh may prepend the manifest's prebuilt clang to PATH; keep
+        # the toolchain chosen in "Check or Detect Clang" first.
+        export PATH="$CLANG_BIN_PATH:$PATH"
         
         echo '#!/bin/bash' > "$COMMON_KERNEL_FOLDER/ld-wrapper"
         echo 'ld.lld "$@" --thinlto-jobs=$(nproc --all) ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
