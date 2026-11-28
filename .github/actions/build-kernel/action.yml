@@ -1208,10 +1208,39 @@ runs:
         test -f drivers/Kconfig && test -f drivers/Makefile || { echo "::error::drivers/Kconfig 또는 Makefile 없음"; exit 1; }
 
         dst=drivers/fgetpriority
-        rm -rf "$dst"; mkdir -p "$dst"
-        cp -a "${{ github.action_path }}/fgetpriority-src/." "$dst/"
-        # 내장 빌드는 tristate 기본값(m) 대신 bool 로 고정
-        sed -i 's/tristate "uid filter"/bool "fgetpriority (uid filter)"/; /default m/d' "$dst/Kconfig"
+        rm -rf "$dst"
+        mkdir -p "$dst"
+
+        # 1) 업스트림 최신 소스를 받는다 (inputs.commit 이 있으면 그 커밋으로 고정).
+        # 2) 실패하거나 필수 파일이 없으면 저장소에 포함된 복사본을 쓴다.
+        src=""
+        up="${RUNNER_TEMP}/fgetpriority-upstream"
+        rm -rf "$up"
+        for attempt in 1 2 3; do
+          if git clone --quiet --depth=1 https://github.com/aerath-stuff/fgetpriority.git "$up"; then
+            if [ -n "${FGETPRIORITY_COMMIT:-}" ]; then
+              git -C "$up" fetch --quiet --depth=1 origin "${FGETPRIORITY_COMMIT:-}" && git -C "$up" checkout --quiet --detach FETCH_HEAD || { rm -rf "$up"; continue; }
+            fi
+            if [ -f "$up/kernel/main.c" ] && [ -f "$up/kernel/Kconfig" ] && [ -f "$up/kernel/Makefile" ]; then
+              src="$up/kernel"
+              echo "fgetpriority: 업스트림 사용 ($(git -C "$up" rev-parse --short HEAD))"
+              break
+            fi
+            echo "fgetpriority: 업스트림 구조가 예상과 다름"
+            break
+          fi
+          sleep $((attempt * 5))
+        done
+        if [ -z "$src" ]; then
+          src="${{ github.action_path }}/fgetpriority-src"
+          echo "::warning::fgetpriority: 업스트림을 받지 못해 저장소 복사본을 사용합니다"
+        fi
+        cp -a "$src/." "$dst/"
+        rm -rf "$dst/.git" "$dst/build_ddk.sh" "$dst/Makefile.ddk"
+
+        # 내장 빌드는 기본값(m) 대신 =y 로 켠다.
+        sed -i '/default m/d' "$dst/Kconfig"
+        grep -q 'config FGETPRIORITY' "$dst/Kconfig" || { echo "::error::fgetpriority Kconfig 에 FGETPRIORITY 없음"; exit 1; }
 
         if ! grep -q 'drivers/fgetpriority/Kconfig' drivers/Kconfig; then
           python3 - <<'PY'
