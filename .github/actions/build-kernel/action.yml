@@ -1194,6 +1194,42 @@ runs:
         echo "✅ BBG LSM added"
         echo "::endgroup::"
 
+    - name: Add fgetpriority (built-in)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # 6.12 커널에서만 내장한다 (모듈 설치 없이 동작).
+        case "${{ env.KERNEL_VER }}" in
+          6.12*) ;;
+          *) echo "fgetpriority: kernel ${{ env.KERNEL_VER }} 은(는) 대상 아님, 건너뜀"; exit 0 ;;
+        esac
+        echo "::group::Add fgetpriority"
+        cd "$KERNEL_PLATFORM_FOLDER/common"
+        test -f drivers/Kconfig && test -f drivers/Makefile || { echo "::error::drivers/Kconfig 또는 Makefile 없음"; exit 1; }
+
+        dst=drivers/fgetpriority
+        rm -rf "$dst"; mkdir -p "$dst"
+        cp -a "${{ github.action_path }}/fgetpriority-src/." "$dst/"
+        # 내장 빌드는 tristate 기본값(m) 대신 bool 로 고정
+        sed -i 's/tristate "uid filter"/bool "fgetpriority (uid filter)"/; /default m/d' "$dst/Kconfig"
+
+        if ! grep -q 'drivers/fgetpriority/Kconfig' drivers/Kconfig; then
+          python3 - <<'PY'
+        p = "drivers/Kconfig"
+        s = open(p).read()
+        i = s.rstrip().rfind("endmenu")
+        assert i != -1, "drivers/Kconfig: endmenu not found"
+        s = s[:i] + 'source "drivers/fgetpriority/Kconfig"\n\n' + s[i:]
+        open(p, "w").write(s)
+        PY
+        fi
+        grep -q fgetpriority drivers/Makefile || printf '\nobj-$(CONFIG_FGETPRIORITY)\t+= fgetpriority/\n' >> drivers/Makefile
+        echo "CONFIG_FGETPRIORITY=y" >> arch/arm64/configs/gki_defconfig
+
+        grep -n fgetpriority drivers/Kconfig drivers/Makefile arch/arm64/configs/gki_defconfig
+        echo "✅ fgetpriority added"
+        echo "::endgroup::"
+
     - name: Apply Other Patches
       shell: bash
       run: |
