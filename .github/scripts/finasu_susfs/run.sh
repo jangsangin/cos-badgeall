@@ -35,8 +35,12 @@ verify_native_susfs() {
   done
   grep -q '^int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)$' "$FINASU_KSU/hook/setuid_hook.c" \
     || { echo "::error::FinaSU setuid_hook.c lacks the 3-arg ksu_handle_setresuid" >&2; exit 1; }
+  # Upstream may prefix the definition with a linkage macro and __nocfi, e.g.
+  #   KSU_SETPROCATTR_LINKAGE int __nocfi my_setprocattr(...)
+  # (the macro expands to nothing under CONFIG_KSU_SUSFS, `static` otherwise).
+  # Accept an UPPER_CASE macro but not a literal `static`.
   for SYM in my_write_context my_write_access my_setprocattr; do
-    grep -qE "^(ssize_t|int) $SYM\(" "$FINASU_KSU/feature/selinux_hide.c" \
+    grep -qE "^([A-Z_][A-Z0-9_]*[[:space:]]+)?(ssize_t|int)([[:space:]]+__nocfi)?[[:space:]]+$SYM\(" "$FINASU_KSU/feature/selinux_hide.c" \
       || { echo "::error::FinaSU selinux_hide.c does not export $SYM" >&2; exit 1; }
   done
   grep -q 'susfs_init();' "$FINASU_KSU/core/init.c" \
