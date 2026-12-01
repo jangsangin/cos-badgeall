@@ -78,7 +78,7 @@ cp "$SUSFS_PATCH_SRC" "$SUSFS_PATCH"
 # FinaSU's my_write_context/my_write_access/my_setprocattr. Dropping them (what
 # the BakaSU builder does) leaves selinux_hide switched on but inert.
 drops=()
-if grep -q 'my_setprocattr' "$SUSFS_PATCH" && ! grep -rqs 'int my_setprocattr(' "$KSU_FOLDER/kernel"; then
+if grep -q 'my_setprocattr' "$SUSFS_PATCH" && ! grep -rqsE '(^|[[:space:]])int([[:space:]]+__nocfi)?[[:space:]]+my_setprocattr\(' "$KSU_FOLDER/kernel"; then
   if grep -rqs 'KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE' "$KSU_FOLDER/kernel"; then
     drops+=(--drop security/selinux/hooks.c)
     echo "the KSU tree owns selinux_hide; dropping the SUSFS hooks.c hunks"
@@ -206,7 +206,7 @@ if grep -q '#ifndef KSU_NO_PREINIT' fs/exec.c && ! grep -q '^#define KSU_NO_PREI
   fi
 fi
 
-if grep -q 'my_setprocattr' security/selinux/hooks.c && ! grep -rqs 'int my_setprocattr(' "$KSU_FOLDER/kernel"; then
+if grep -q 'my_setprocattr' security/selinux/hooks.c && ! grep -rqsE '(^|[[:space:]])int([[:space:]]+__nocfi)?[[:space:]]+my_setprocattr\(' "$KSU_FOLDER/kernel"; then
   echo "::error::apply_susfs: security/selinux/hooks.c still calls my_setprocattr() without a KSU definition"
   exit 1
 fi
