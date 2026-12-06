@@ -1,4 +1,4 @@
-name: 'Build OnePlus Kernel with FinaSU / KernelSU Next'
+name: 'Build OnePlus Kernel with FinaSU'
 
 inputs:
   op_config_json:
@@ -11,9 +11,8 @@ inputs:
     type: choice
     options:
       - FINASU
-      - KSUN
   ksu_branch_or_hash:
-    description: 'Tag, branch or commit of the selected root (FinaSU: LyraVoid/FinaSU, empty = master; KSUN: KernelSU-Next/KernelSU-Next, empty = dev)'
+    description: 'FinaSU tag, branch or commit (empty = master)'
     required: false
     type: string
     default: ""
@@ -86,10 +85,10 @@ outputs:
     description: 'Full kernel version string'
     value: ${{ steps.save_metadata.outputs.kernel_version }}
   ksu_version:
-    description: 'Root (FinaSU / KernelSU Next) version number'
+    description: 'FinaSU version number'
     value: ${{ steps.save_metadata.outputs.ksu_version }}
   ksu_type:
-    description: 'Root variant (FINASU or KSUN)'
+    description: 'FinaSU Variant'
     value: ${{ steps.save_metadata.outputs.ksu_type }}
   susfs_version:
     description: 'SUSFS version patched into the kernel (empty when built without it)'
@@ -158,17 +157,12 @@ runs:
         set -euo pipefail
 
         case "${{ inputs.ksu_type }}" in
-          FINASU) KSU_LABEL="FinaSU";        KSU_REPO="LyraVoid/FinaSU" ;;
-          KSUN)   KSU_LABEL="KernelSU Next"; KSU_REPO="KernelSU-Next/KernelSU-Next" ;;
+          FINASU) : ;;
           *)
-            echo "::error::This action supports FINASU and KSUN. Got: ${{ inputs.ksu_type }}"
+            echo "::error::This action only supports FINASU. Got: ${{ inputs.ksu_type }}"
             exit 1
             ;;
         esac
-        {
-          echo "KSU_LABEL=$KSU_LABEL"
-          echo "KSU_REPO=$KSU_REPO"
-        } >> "$GITHUB_ENV"
 
         echo "✅ KSU type validated: ${{ inputs.ksu_type }}"
 
@@ -1167,122 +1161,6 @@ runs:
         echo "✅ trusted manager = FinaSU certificate, CONFIG_KSU_DYNAMIC_MANAGER=n"
         echo "::endgroup::"
 
-    # KernelSU Next, from the exact commit the workflow resolved (hash=ci is
-    # the head of the newest green "Build Manager CI" run on dev, so the
-    # driver and the CI manager APK attached to the release are one commit).
-    - name: Add KernelSU Next
-      shell: bash
-      if: ${{ inputs.ksu_type == 'KSUN' }}
-      run: |
-        set -euo pipefail
-        echo "::group::Add KernelSU Next"
-
-        cd "$KERNEL_PLATFORM_FOLDER"
-        KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
-        for attempt in 1 2 3; do
-          rm -rf KernelSU
-          # Full history: KSU_VERSION is 30000 + the commit count, computed by
-          # KernelSU-Next's own Kbuild from this checkout.
-          git clone --branch dev https://github.com/KernelSU-Next/KernelSU-Next KernelSU && break
-          [ "$attempt" -lt 3 ] || { echo "::error::could not clone KernelSU-Next/KernelSU-Next"; exit 1; }
-          sleep $((attempt * 5))
-        done
-        if [ -n "$KSU_INPUT" ]; then
-          git -C KernelSU fetch -q origin "$KSU_INPUT" 2>/dev/null || true
-          git -C KernelSU checkout -q --detach "$KSU_INPUT" 2>/dev/null \
-            || git -C KernelSU checkout -q --detach FETCH_HEAD \
-            || { echo "::error::KernelSU-Next ref '$KSU_INPUT' not found"; exit 1; }
-        fi
-
-        KSU_COMMIT_SHA="$(git -C KernelSU rev-parse HEAD)"
-        KSU_VERSION=$((30000 + $(git -C KernelSU rev-list --count HEAD)))
-        echo "KernelSU Next commit:  $KSU_COMMIT_SHA"
-        echo "KernelSU Next version: $KSU_VERSION"
-        for f in Kconfig Makefile Kbuild; do
-          [ -f "KernelSU/kernel/$f" ] || { echo "::error::KernelSU-Next kernel/$f missing; layout changed"; exit 1; }
-        done
-
-        # Keep the manager pin across a torn packages.list read, so the throne
-        # tracker does not rescan /data/app (observable from an app watching its
-        # own package dir). Best effort: upstream may already carry it.
-        THRONE_PATCH="${BOUTEILLE_KERNEL_PATCHES_FOLDER:-}/next/throne_tracker_keep_pin.patch"
-        if grep -q "manager apk still present" KernelSU/kernel/manager/throne_tracker.c 2>/dev/null; then
-          echo "throne_tracker already keeps the manager pin upstream"
-        elif [ -f "$THRONE_PATCH" ] && (cd KernelSU/kernel && patch -p1 --forward -F0 --dry-run < "$THRONE_PATCH" >/dev/null 2>&1); then
-          (cd KernelSU/kernel && patch -p1 --forward -F0 < "$THRONE_PATCH")
-          echo "throne_tracker keeps the manager pin"
-        else
-          echo "::notice title=KernelSU Next::throne_tracker_keep_pin.patch does not fit this KernelSU-Next; skipped"
-        fi
-
-        # kernel/include/uapi is a symlink to ../../uapi (outside kernel/); a
-        # symlinked drivers/kernelsu would point outside the sandbox. Make it real,
-        # and let Kbuild find headers that moved under include/uapi.
-        if [ -L KernelSU/kernel/include/uapi ]; then
-          real="$(readlink -f KernelSU/kernel/include/uapi)"
-          rm KernelSU/kernel/include/uapi
-          cp -a "$real" KernelSU/kernel/include/uapi
-          echo "dereferenced kernel/include/uapi"
-        fi
-        sed -i 's|^ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include$|ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include -I$(KSU_KERNEL_DIR)/include/uapi|' KernelSU/kernel/Kbuild
-        chmod +x KernelSU/kernel/tools/*.sh 2>/dev/null || true
-
-        # Kbuild changed $(src) semantics on 6.12; anchor KSU_KERNEL_DIR on the
-        # Kbuild's own directory (identical result on older kernels).
-        sed -i \
-          -e 's|^KSU_KERNEL_DIR := $(srctree)/$(src)$|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' \
-          -e 's|^KSU_KERNEL_DIR := $(src)$|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' \
-          KernelSU/kernel/Kbuild
-
-        # Integrate: drivers/kernelsu -> KernelSU/kernel
-        DRIVERS="$COMMON_KERNEL_FOLDER/drivers"
-        rm -rf "$DRIVERS/kernelsu"
-        ln -s "$(realpath --relative-to="$DRIVERS" "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel")" "$DRIVERS/kernelsu"
-        grep -q 'obj-$(CONFIG_KSU) += kernelsu/' "$DRIVERS/Makefile" ||
-          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVERS/Makefile"
-        grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVERS/Kconfig" ||
-          sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$DRIVERS/Kconfig"
-
-        {
-          echo "KSU_COMMIT_SHA=$KSU_COMMIT_SHA"
-          echo "KSUVER=$KSU_VERSION"
-        } >> "$GITHUB_ENV"
-
-        DEFCONFIG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
-        mkdir -p "$(dirname "$DEFCONFIG")"
-        touch "$DEFCONFIG"
-        sed -i -e '/^CONFIG_KSU=/d' "$DEFCONFIG" || true
-        printf '%s\n' 'CONFIG_KSU=y' >> "$DEFCONFIG"
-
-        {
-          echo "KSUN"
-          echo "$KSU_VERSION"
-        } >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
-
-        echo "✅ KernelSU Next added (commit: ${KSU_COMMIT_SHA:0:8})"
-        echo "::endgroup::"
-
-    # KernelSU-Next resolves its SELinux helpers through kallsyms and calls the
-    # raw address, which traps under legacy Clang CFI (< 6.1) during init. No-op
-    # on a KernelSU-Next without the defect and wherever CONFIG_CFI_CLANG is off.
-    - name: Fix KernelSU Next SELinux symbol calls under CFI
-      shell: bash
-      if: ${{ inputs.ksu_type == 'KSUN' }}
-      run: |
-        set -euo pipefail
-        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/fix_ksu_cfi_symbol_calls.sh"
-
-    # KernelSU-Next dropped its in-kernel SUSFS glue, so add the KSU side of the
-    # latest susfs4ksu automatically (enable patch + per-reject fix set).
-    - name: KernelSU Next SUSFS (KSU side)
-      shell: bash
-      if: ${{ inputs.ksu_type == 'KSUN' && env.SUSFS_ON == 'true' }}
-      run: |
-        set -euo pipefail
-        echo "::group::KernelSU Next SUSFS (KSU side)"
-        bash "$GITHUB_WORKSPACE/.github/scripts/ksun_susfs.sh"
-        echo "::endgroup::"
-
     - name: Apply SUSFS
       if: ${{ env.SUSFS_ON == 'true' }}
       shell: bash
@@ -1293,7 +1171,7 @@ runs:
         echo "::endgroup::"
 
     - name: FinaSU SUSFS verify and post fixes
-      if: ${{ env.SUSFS_ON == 'true' && inputs.ksu_type == 'FINASU' }}
+      if: ${{ env.SUSFS_ON == 'true' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -1319,20 +1197,6 @@ runs:
           grep -nE "ksu_selinux_hide|my_write_context|my_write_access|my_setprocattr|my_sel_open_handle_status|fake_status|susfs_sel_|handle_sel_write|susfs_security_|backup_sepolicy" "$COMMON_KERNEL_FOLDER/$f" | head -40 || true
         done
         echo "::endgroup::"
-
-    - name: KernelSU Next SUSFS verify
-      if: ${{ env.SUSFS_ON == 'true' && inputs.ksu_type == 'KSUN' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        cd "$COMMON_KERNEL_FOLDER"
-        # The fix set takes KernelSU-Next's own syscall hooks out of the build;
-        # the SUSFS kernel patch must have put the inline hooks in their place.
-        for sym in ksu_handle_faccessat ksu_handle_stat ksu_handle_execveat ksu_handle_setresuid; do
-          grep -rqs --include=*.c "$sym(" fs kernel \
-            || { echo "::error::no call to $sym() in fs/ or kernel/ after the SUSFS kernel patch; KernelSU Next would have no hooks"; exit 1; }
-        done
-        echo "✅ KernelSU Next inline SUSFS hooks present"
 
     - name: Add BBG
       if: ${{ env.OP_BBG == 'true' }}
@@ -2946,10 +2810,8 @@ runs:
         echo "   SHA256: $ZIP_SHA256"
         echo "::endgroup::"
 
-    # The shim drives FinaSU's built-in NoMount; KernelSU Next has none.
     - name: Build nm CLI Shim
       id: build_nm_shim
-      if: ${{ inputs.ksu_type == 'FINASU' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -2974,8 +2836,8 @@ runs:
           echo "Kernel Uname: ${{ env.KERNEL_UNAME }}"
           echo "Build User: ${{ env.BUILD_USER }}"
           echo "Build Host: ${{ env.BUILD_HOST }}"
-          echo "${KSU_LABEL:-FinaSU} Version: ${KSUVER:-unknown}"
-          echo "${KSU_LABEL:-FinaSU} commit SHA: ${KSU_SHA:-unknown}"
+          echo "FinaSU Version: ${KSUVER:-unknown}"
+          echo "FinaSU commit SHA: ${KSU_SHA:-unknown}"
           if [ "${{ env.SUSFS_ON }}" = true ]; then
             echo "SUSFS Version: ${SUSVER:-unknown}"
             echo "SUSFS commit SHA: ${SUSFS_COMMIT_SHA:-unknown}"
@@ -3011,7 +2873,7 @@ runs:
         } | tee summary.txt
         
         SUM_HEAD="🎯 <b>${{ env.OP_MODEL }}</b> — ${{ steps.save_metadata.outputs.kernel_version }}"
-        SUM_HEAD="${SUM_HEAD} · ⚡${KSU_LABEL:-FinaSU} ${KSUVER:-?}"
+        SUM_HEAD="${SUM_HEAD} · ⚡FinaSU ${KSUVER:-?}"
         if [ "${{ env.SUSFS_ON }}" = true ]; then SUM_HEAD="${SUM_HEAD} · SUSFS ${SUSVER:-?}"; fi
         SUM_HEAD="${SUM_HEAD} · ⏱ ${{ steps.collect_stats.outputs.build_time }}s"
         if [ "${{ steps.collect_stats.outputs.warnings_count }}" != "0" ]; then
@@ -3032,12 +2894,12 @@ runs:
           echo "| **Kernel Uname** | \`${{ env.KERNEL_UNAME }}\` |"
           echo "| **Build User** | ${{ env.BUILD_USER }} |"
           echo "| **Build Host** | ${{ env.BUILD_HOST }} |"
-          echo "| **${KSU_LABEL:-FinaSU} Version** | ${KSUVER:-unknown} |"
+          echo "| **FinaSU Version** | ${KSUVER:-unknown} |"
           
           if [ "$KSU_SHA" != "unknown" ]; then
-            echo "| **${KSU_LABEL:-FinaSU} Commit** | [\`${KSU_SHA:0:8}\`](https://github.com/${KSU_REPO:-LyraVoid/FinaSU}/commit/$KSU_SHA) |"
+            echo "| **FinaSU Commit** | [\`${KSU_SHA:0:8}\`](https://github.com/LyraVoid/FinaSU/commit/$KSU_SHA) |"
           else
-            echo "| **${KSU_LABEL:-FinaSU} Commit** | unknown |"
+            echo "| **FinaSU Commit** | unknown |"
           fi
           
           if [ "${{ env.SUSFS_ON }}" = true ]; then
@@ -3121,8 +2983,6 @@ runs:
         name: ${{ env.NM_SHIM_ZIP_NAME }}
         path: ${{ env.ARTIFACTS_FOLDER }}/${{ env.NM_SHIM_ZIP_NAME }}
         archive: false
-        # Identical in every leg; without this the second leg fails on the name.
-        overwrite: true
         compression-level: 0
         retention-days: 90
 

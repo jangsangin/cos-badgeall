@@ -2,7 +2,7 @@ name: Build and Release OnePlus Kernels
 
 run-name: >-
   ${{ github.event.inputs.op_target_model != '' && github.event.inputs.op_target_model || github.event.inputs.op_model }}
-  • ${{ contains(github.event.inputs.ksu_options, 'KSUN') && (contains(github.event.inputs.ksu_options, 'FINASU') && 'FINASU+KSUN' || 'KSUN') || 'FINASU' }}
+  • FINASU
   • ${{ github.event.inputs.build_timestamp != '' && github.event.inputs.build_timestamp || 'auto timestamp' }}
 
 permissions:
@@ -41,7 +41,7 @@ on:
         type: string
         default: ''
       ksu_options:
-        description: 'Root(s) to build, JSON list. type = FINASU (LyraVoid/FinaSU) or KSUN (KernelSU-Next/KernelSU-Next); list both to build each device twice. hash = release (latest release tag), ci (head of the newest green manager CI run; KSUN default), or any branch/tag/sha. e.g. [{"type":"FINASU","hash":"release"},{"type":"KSUN","hash":"ci"}]'
+        description: 'Enter FinaSU build json. hash = release (latest release tag, pairs with the Release APK manager), or any branch, tag or sha in LyraVoid/FinaSU.'
         required: true
         type: string
         default: '[{"type":"FINASU","hash":"release"}]'
@@ -119,7 +119,6 @@ jobs:
       device_count: ${{ steps.set-matrix.outputs.count }}
       ksu_resolved_hash:    ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
       ksu_options_normalized: ${{ steps.set-matrix.outputs.ksu_options_normalized }}
-      ksu_resolved: ${{ steps.set-matrix.outputs.ksu_resolved }}
       susfs_version: ${{ steps.set-matrix.outputs.susfs_version }}
       susfs_plan: ${{ steps.set-matrix.outputs.susfs_plan }}
     env:
@@ -141,16 +140,7 @@ jobs:
           input="${{ github.event.inputs.op_model }}"
           target_model="${{ github.event.inputs.op_target_model }}"
           ksu_options_raw='${{ github.event.inputs.ksu_options }}'
-          # type: FINASU or KSUN (KSU-NEXT / KERNELSU-NEXT / NEXT are accepted for
-          # KSUN). hash defaults: FINASU -> release, KSUN -> ci. Each type at most
-          # once: both legs of a device would otherwise build the same zip name.
-          if ! ksu_options_normalized=$(echo "$ksu_options_raw" | jq -c '
-                map(if (.type // "") == "" then error("No type found") else . end
-                  | .type |= (ascii_upcase | if IN("KSU-NEXT","KERNELSU-NEXT","KSUNEXT","NEXT") then "KSUN" else . end)
-                  | if IN(.type; "FINASU","KSUN") | not then error("Unsupported type \(.type); use FINASU or KSUN") else . end
-                  | .hash = (if (.hash // "") == "" then (if .type == "KSUN" then "ci" else "release" end) else .hash end))
-                | if length == 0 then error("ksu_options is empty") else . end
-                | if (map(.type) | unique | length) != length then error("each type may appear only once") else . end' 2>&1); then
+          if ! ksu_options_normalized=$(echo "$ksu_options_raw" | jq -c 'map(if .type then .type |= ascii_upcase | if .hash == null then .hash = "release" else . end else error("No type found") end)' 2>&1); then
             echo "::error::ksu_options validation failed: $ksu_options_normalized"
             exit 1
           fi
@@ -257,62 +247,71 @@ jobs:
           
           echo "count=$count" >> "$GITHUB_OUTPUT"
           
-          # Resolve every requested root to an exact commit, once, before any
-          # build starts, so all devices of one type build the same source.
-          #   release -> the latest published release's tag
-          #   ci      -> head_sha of the newest successful manager CI run on the
-          #              default branch; the release then attaches that run's
-          #              manager APK, so driver and manager are one commit
-          #   other   -> a branch, tag or sha
-          gh_retry() {
-            local out attempt
-            for attempt in 1 2 3; do
-              if out="$(gh api "$@" 2>/dev/null)" && [ -n "$out" ]; then
-                printf '%s' "$out"; return 0
-              fi
-              sleep $((attempt * 5))
-            done
-            return 1
-          }
-          ksu_resolved='[]'
-          n_ksu=$(jq 'length' <<<"$ksu_options_normalized")
-          for i in $(seq 0 $((n_ksu - 1))); do
-            ksu_type=$(jq -r ".[$i].type" <<<"$ksu_options_normalized")
-            ksu_ref=$(jq -r ".[$i].hash" <<<"$ksu_options_normalized")
-            case "$ksu_type" in
-              FINASU) repo="LyraVoid/FinaSU";             ci_wf="build-manager.yml";    ci_branch="master" ;;
-              KSUN)   repo="KernelSU-Next/KernelSU-Next"; ci_wf="build-manager-ci.yml"; ci_branch="dev" ;;
-            esac
-            ci_run=""
-            resolved_ref="$ksu_ref"
-            echo "Resolving $ksu_type hash ($ksu_ref) in $repo..."
-            if [ "$ksu_ref" = "release" ]; then
-              resolved_ref="$(gh_retry "repos/$repo/releases/latest" --jq .tag_name || true)"
-              [ -n "$resolved_ref" ] || { echo "::error::$repo has no latest release; pass hash=ci or a branch, tag or sha"; exit 1; }
-              echo "  release -> $resolved_ref"
-            fi
-            if [ "$ksu_ref" = "ci" ]; then
-              run_line="$(gh_retry "repos/$repo/actions/workflows/$ci_wf/runs?branch=$ci_branch&event=push&status=success&per_page=1" \
-                --jq '.workflow_runs[0] | select(.id != null) | "\(.id) \(.head_sha)"' || true)"
-              [ -n "$run_line" ] || { echo "::error::$repo has no successful $ci_wf run on $ci_branch; pass hash=release or a branch, tag or sha"; exit 1; }
-              read -r ci_run resolved_sha <<<"$run_line"
-              resolved_ref="$ci_branch@ci"
-              echo "  ci -> $ci_wf run $ci_run on $ci_branch, head $resolved_sha"
-            else
-              resolved_sha="$(gh_retry "repos/$repo/commits/$resolved_ref" --jq .sha || true)"
-              [[ "$resolved_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Ref/Hash '$resolved_ref' does not exist in $repo"; exit 1; }
-            fi
-            echo "  ✅ Resolved: $ksu_type/$ksu_ref → $resolved_sha"
-            ksu_resolved=$(jq -c --arg t "$ksu_type" --arg h "$ksu_ref" --arg r "$resolved_ref" --arg s "$resolved_sha" \
-              --arg repo "$repo" --arg run "$ci_run" \
-              '. + [{type: $t, hash: $h, ref: $r, sha: $s, repo: $repo, ci_run: $run}]' <<<"$ksu_resolved")
-          done
-          echo "ksu_resolved=$ksu_resolved" >> "$GITHUB_OUTPUT"
-          # Kept for consumers that only know one root: the first entry.
-          echo "ksu_resolved_hash=$(jq -r '.[0].sha' <<<"$ksu_resolved")" >> "$GITHUB_OUTPUT"
+          ksu_type=$(echo "$ksu_options_normalized" | jq -r '.[0].type')
+          ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
+          
+          KSU_REPO_OWNER="LyraVoid"
+          KSU_REPO_NAME="FinaSU"
 
-          merged_matrix=$(echo "$merged_matrix" | jq --argjson res "$ksu_resolved" \
-            'map(. as $m | .ksu_resolved_hash = ($res[] | select(.type == $m.ksu_type) | .sha))')
+          # "release" = the latest published release's tag
+          if [ "$ksu_ref" = "release" ]; then
+            ksu_ref="$(gh api "repos/$KSU_REPO_OWNER/$KSU_REPO_NAME/releases/latest" --jq .tag_name 2>/dev/null || true)"
+            [ -n "$ksu_ref" ] || { echo "::error::$KSU_REPO_OWNER/$KSU_REPO_NAME has no latest release; pass a branch, tag or sha as hash"; exit 1; }
+            echo "release -> $ksu_ref"
+          fi
+          
+          HEAD_REF="refs/heads/${ksu_ref}"
+          TAG_REF="refs/tags/${ksu_ref}"
+          
+          QUERY='query($owner: String!, $name: String!, $headRef: String!, $tagRef: String!, $objRef: String!) {
+            repository(owner: $owner, name: $name) {
+              hb: ref(qualifiedName: $headRef) { t: target { ... on Commit { o: oid } } }
+              ht: ref(qualifiedName: $tagRef) { t: target { ... on Commit { o: oid } } }
+              ho: object(expression: $objRef) { ... on Commit { o: oid } }
+            }
+          }'
+          
+          MAX_RETRIES=3
+          RETRY_COUNT=0
+          RETRY_DELAY=5 # Seconds to wait between retries
+          
+          echo "Resolving $ksu_type hash ($ksu_ref)..."
+          
+          until [ $RETRY_COUNT -ge $MAX_RETRIES ]; do
+            EXIT_CODE=0
+            RESULT=$(gh api graphql -f query="$QUERY" -f owner="$KSU_REPO_OWNER" -f name="$KSU_REPO_NAME" -f headRef="$HEAD_REF" -f tagRef="$TAG_REF" -f objRef="$ksu_ref" 2>/dev/null) || EXIT_CODE=$?
+
+            if [ $EXIT_CODE -eq 0 ] && [ ! -z "$RESULT" ]; then
+              echo "  ✅ API Success"
+              break
+            fi
+            
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "::warning::API failed (Attempt $RETRY_COUNT/$MAX_RETRIES). Retrying in ${RETRY_DELAY}s..."
+            sleep $RETRY_DELAY
+          done
+          
+          if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
+            echo "::error::GitHub API unreachable. Cannot validate $ksu_ref"
+            exit 1
+          fi
+          
+          resolved_sha=$(echo "$RESULT" | jq -r '.data.repository | (.hb.t.o // .ht.t.o // .ho.o // "unknown")')
+          
+          # Annotated tags do not peel to a Commit in the GraphQL query above; the
+          # REST commits endpoint resolves any ref.
+          if [ "$resolved_sha" == "unknown" ]; then
+            resolved_sha="$(gh api "repos/$KSU_REPO_OWNER/$KSU_REPO_NAME/commits/$ksu_ref" --jq .sha 2>/dev/null || echo unknown)"
+          fi
+          if [ "$resolved_sha" == "unknown" ]; then
+            echo "::error::Ref/Hash '$ksu_ref' does not exist in $KSU_REPO_OWNER/$KSU_REPO_NAME"
+            exit 1
+          fi
+          
+          echo "  ✅ Resolved: $ksu_type/$ksu_ref → $resolved_sha"
+          echo "ksu_resolved_hash=$resolved_sha" >> "$GITHUB_OUTPUT"
+          
+          merged_matrix=$(echo "$merged_matrix" | jq  --arg resolved_sha "$resolved_sha" 'map(.ksu_resolved_hash = $resolved_sha)')
 
           SUSFS_REF='${{ inputs.susfs_ref }}'
           # An empty susfs_ref means no SUSFS, but a workflow_dispatch string
@@ -374,14 +373,16 @@ jobs:
           retention-days: 7
 
       - name: 📊 Build plan summary
-        env:
-          KSU_RESOLVED: ${{ steps.set-matrix.outputs.ksu_resolved }}
         run: |
-          ksu_type="$(jq -r 'map(.type) | join("+")' <<<"$KSU_RESOLVED")"
-          ksu_display="$(jq -r 'map(
-              if (.hash | test("^[0-9a-f]{40}$")) then "📌 `\(.type)` `\(.sha)`"
-              else "🔀 `\(.type)` `\(.hash)` → `\(.sha[0:12])`" + (if .ci_run != "" then " (CI run \(.ci_run))" else "" end)
-              end) | join("<br>")' <<<"$KSU_RESOLVED")"
+          ksu_type="${{ fromJSON(steps.set-matrix.outputs.ksu_options_normalized)[0].type }}"
+          ksu_ref="${{ fromJSON(steps.set-matrix.outputs.ksu_options_normalized)[0].hash }}"
+          
+          ksu_display=""
+          if [[ "$ksu_ref" =~ ^[0-9a-f]{40}$ ]]; then
+            ksu_display+="📌 \`$ksu_type\`, \`$ksu_ref\`"
+          else
+            ksu_display+="🔀 \`$ksu_type\`, \`$ksu_ref\` (\`${{ steps.set-matrix.outputs.ksu_resolved_hash }}\`)"
+          fi
           
           build_ts_input="${{ inputs.build_timestamp }}"
           if [ -z "$build_ts_input" ]; then
@@ -644,7 +645,7 @@ jobs:
             echo ""
             echo "Outputs:"
             echo "  - Kernel: ${{ steps.build.outputs.kernel_version }}"
-            echo "  - ${{ matrix.ksu_type }}: v${{ steps.build.outputs.ksu_version }}"
+            echo "  - FinaSU: v${{ steps.build.outputs.ksu_version }}"
             echo "  - SUSFS: ${{ steps.build.outputs.susfs_version || 'off' }}"
             echo "ksun_ver=" >> "$GITHUB_OUTPUT"
             echo "ksu_ver=${{ steps.build.outputs.ksu_version }}" >> "$GITHUB_OUTPUT"
@@ -671,7 +672,7 @@ jobs:
         run: |
           cat >> $GITHUB_STEP_SUMMARY << EOF
           
-          ### ${{ matrix.model }} (${{ matrix.os_version }}, ${{ matrix.ksu_type }}) - ${{ job.status == 'success' && '✅ Success' || '❌ Failed' }}
+          ### ${{ matrix.model }} (${{ matrix.os_version }}) - ${{ job.status == 'success' && '✅ Success' || '❌ Failed' }}
           
           **Kernel:** ${{ matrix.android_version }}-${{ matrix.kernel_version }}
           EOF
@@ -684,7 +685,7 @@ jobs:
           | **Kernel** | ${{ steps.build.outputs.kernel_version }} |
           EOF
             cat >> $GITHUB_STEP_SUMMARY << EOF
-          | **${{ matrix.ksu_type == 'KSUN' && 'KernelSU Next' || 'FinaSU' }}** | v${{ steps.build.outputs.ksu_version }} |
+          | **FinaSU** | v${{ steps.build.outputs.ksu_version }} |
           EOF
             if [ -n "${{ steps.build.outputs.susfs_version }}" ]; then
               echo "| **SUSFS** | ${{ steps.build.outputs.susfs_version }} |" >> $GITHUB_STEP_SUMMARY
@@ -814,7 +815,7 @@ jobs:
       REPO_OWNER: ${{ github.repository_owner }}
       REPO_NAME: ${{ github.event.repository.name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      KSU_RESOLVED: ${{ needs.set-op-model.outputs.ksu_resolved }}
+      KSU_SHA: ${{ needs.set-op-model.outputs.ksu_resolved_hash }}
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v6
@@ -823,13 +824,12 @@ jobs:
 
       - name: 🏷️ Generate and Create New Tag
         run: |
-          # Keyed on the commit of every root in the run, e.g. finasu1a2b3c4d,
-          # ksun5e6f7a8b, or finasu1a2b3c4d-ksun5e6f7a8b when both were built.
-          TAG_BASE="$(jq -r 'map((.type | ascii_downcase) + .sha[0:8]) | join("-")' <<<"$KSU_RESOLVED")"
-          ROOTS="$(jq -r 'map(if .type == "KSUN" then "KernelSU Next" else "FinaSU" end) | join(" + ")' <<<"$KSU_RESOLVED")"
-          SHAS="$(jq -r 'map(.sha[0:8]) | join(", ")' <<<"$KSU_RESOLVED")"
-          echo "RELEASE_NAME=${ROOTS} 📦 Kernel Release (${SHAS})" >> $GITHUB_ENV
-          echo "ROOTS=${ROOTS}" >> $GITHUB_ENV
+          # Tag base used to be the NoMount Suite module version (since that
+          # add-on's own compatibility was what actually gated a release); now
+          # that NoMount Suite is gone, key it on the FinaSU commit instead.
+          KSU_SHORT_SHA="${KSU_SHA:0:8}"
+          TAG_BASE="finasu${KSU_SHORT_SHA}"
+          echo "RELEASE_NAME=FinaSU 📦 Kernel Release (${KSU_SHORT_SHA})" >> $GITHUB_ENV
 
           # Highest -rN already taken, across BOTH tag refs AND release tag_names
           # (drafts included), paginated.
@@ -867,61 +867,15 @@ jobs:
         run: rm -f ./downloaded-artifacts/ccache-binary.zip
 
       - name: 📥 Fetch the FinaSU manager APK
-        if: ${{ contains(needs.set-op-model.outputs.ksu_resolved, '"FINASU"') }}
         shell: bash
         env:
+          UPSTREAM: LyraVoid/FinaSU
           OUT_DIR: managers
           GH_TOKEN: ${{ github.token }}
+          KSU_SHA: ${{ needs.set-op-model.outputs.ksu_resolved_hash }}
         run: |
           set -euo pipefail
-          KSU_SHA="$(jq -r '.[] | select(.type == "FINASU") | .sha' <<<"$KSU_RESOLVED")"
-          RUN_ID="$(jq -r '.[] | select(.type == "FINASU") | .ci_run' <<<"$KSU_RESOLVED")"
-          if [ -n "$RUN_ID" ]; then
-            echo "MGR_SOURCE=ci" >> "$GITHUB_ENV"
-            REPO=LyraVoid/FinaSU WORKFLOW=build-manager.yml SHA="$KSU_SHA" RUN_ID="$RUN_ID" \
-              LABEL=FinaSU VAR=MGR bash .github/scripts/fetch_ci_manager.sh
-          else
-            echo "MGR_SOURCE=release" >> "$GITHUB_ENV"
-            UPSTREAM=LyraVoid/FinaSU KSU_SHA="$KSU_SHA" bash .github/scripts/fetch_manager.sh
-          fi
-
-      # KernelSU Next: the manager its own CI built from the kernels' commit
-      # (hash=ci picks exactly that run), plain and package-spoofed.
-      - name: 📥 Fetch the KernelSU Next manager APK
-        if: ${{ contains(needs.set-op-model.outputs.ksu_resolved, '"KSUN"') }}
-        shell: bash
-        env:
-          OUT_DIR: managers
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          SHA="$(jq -r '.[] | select(.type == "KSUN") | .sha' <<<"$KSU_RESOLVED")" \
-          RUN_ID="$(jq -r '.[] | select(.type == "KSUN") | .ci_run' <<<"$KSU_RESOLVED")" \
-          REPO=KernelSU-Next/KernelSU-Next WORKFLOW=build-manager-ci.yml \
-          LABEL=KernelSU_Next VAR=KSUN_MGR \
-            bash .github/scripts/fetch_ci_manager.sh
-
-      # KernelSU Next has no SUSFS management of its own (FinaSU's ksud does), so
-      # the SUSFS userspace module ships next to the kernels. Best effort.
-      - name: 📥 Fetch the SUSFS module (KernelSU Next)
-        if: ${{ contains(needs.set-op-model.outputs.ksu_resolved, '"KSUN"') }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MODULE_REPO: sidex15/susfs4ksu-module
-        run: |
-          set -uo pipefail
-          mkdir -p modules
-          rel="$(gh api "repos/$MODULE_REPO/releases/latest" 2>/dev/null || true)"
-          tag="$(jq -r '.tag_name // empty' <<<"$rel")"
-          name="$(jq -r '[.assets[] | select(.name | endswith(".zip")) | .name] | first // empty' <<<"$rel")"
-          if [ -n "$tag" ] && [ -n "$name" ] && gh release download "$tag" -R "$MODULE_REPO" -p "$name" --dir modules; then
-            echo "SUSFS_MODULE=$name" >> "$GITHUB_ENV"
-            echo "SUSFS_MODULE_TAG=$tag" >> "$GITHUB_ENV"
-            echo "attached $name ($MODULE_REPO $tag)"
-          else
-            echo "::warning title=SUSFS module::could not fetch the latest $MODULE_REPO release; the notes link to it instead"
-          fi
+          bash .github/scripts/fetch_manager.sh
 
       - name: 🔐 Generate Checksums
         shell: bash
@@ -939,9 +893,6 @@ jobs:
           cd ..
           if compgen -G "managers/*.apk" > /dev/null; then
             (cd managers && sha256sum *.apk) >> 00_CHECKSUMS.txt
-          fi
-          if compgen -G "modules/*.zip" > /dev/null; then
-            (cd modules && sha256sum *.zip) >> 00_CHECKSUMS.txt
           fi
 
           echo "Generated 00_CHECKSUMS.txt:"
@@ -971,7 +922,7 @@ jobs:
             echo "| **Device** | \`OP12\`, \`OP13r\`, \`OP-NORD-4\` |"
             echo "| **OS Version** | \`A16\` |"
             echo "| **Kernel Base** | \`android15-6.6.30\`, \`android14-6.1.75\` |"
-            echo "| **Root Type** | $(jq -r 'map("`" + .type + "`") | join(" or ")' <<<"$KSU_RESOLVED") (the zip name says which) |"
+            echo "| **Root Type** | \`${{ fromJSON(needs.set-op-model.outputs.ksu_options_normalized)[0].type }}\` |"
             echo ""
           } > 00_DOWNLOADS.md
 
@@ -1036,36 +987,18 @@ jobs:
           # stopped building the spoofed one (upstream). Resolve the
           # wording once here so the summary table, the step-by-step and the
           # Manager Applications section cannot contradict the actual assets.
-          HAS_FINASU=false; HAS_KSUN=false
-          jq -e 'any(.type == "FINASU")' <<<"$KSU_RESOLVED" >/dev/null && HAS_FINASU=true
-          jq -e 'any(.type == "KSUN")' <<<"$KSU_RESOLVED" >/dev/null && HAS_KSUN=true
           if [ -n "${MGR_SPOOFED:-}" ]; then
             MGR_TABLE_ASSET='`FinaSU_<tag>.apk`'
             MGR_TABLE_HOW='install **one** - see *Manager Applications*'
-            MGR_INSTALL_LINE="FinaSU kernel: install the FinaSU Manager APK from this release's Assets - plain or spoofed, one of the two."
+            MGR_INSTALL_LINE="Install the FinaSU Manager APK from this release's Assets - plain or spoofed, one of the two."
           elif [ -n "${MGR_BUILD:-}" ]; then
             MGR_TABLE_ASSET='`FinaSU_<tag>.apk`'
             MGR_TABLE_HOW='see *Manager Applications*'
-            MGR_INSTALL_LINE="FinaSU kernel: install the FinaSU Manager APK from this release's Assets."
+            MGR_INSTALL_LINE="Install the FinaSU Manager APK from this release's Assets."
           else
             MGR_TABLE_ASSET='not attached to this release'
             MGR_TABLE_HOW='see *Manager Applications*'
-            MGR_INSTALL_LINE="FinaSU kernel: install a FinaSU Manager APK matching the driver version - see *Manager Applications*."
-          fi
-          if [ -n "${KSUN_MGR_SPOOFED:-}" ] && [ -n "${KSUN_MGR_NORMAL:-}" ]; then
-            KMGR_TABLE_ASSET='`KernelSU_Next_ci<run>_<sha>.apk`'
-            KMGR_INSTALL_LINE="KernelSU Next kernel: install the KernelSU Next Manager APK from this release's Assets - plain or spoofed, one of the two."
-          elif [ -n "${KSUN_MGR_BUILD:-}" ]; then
-            KMGR_TABLE_ASSET='`KernelSU_Next_ci<run>_<sha>.apk`'
-            KMGR_INSTALL_LINE="KernelSU Next kernel: install the KernelSU Next Manager APK from this release's Assets."
-          else
-            KMGR_TABLE_ASSET='not attached to this release'
-            KMGR_INSTALL_LINE="KernelSU Next kernel: install a KernelSU Next Manager built from the same commit - see *Manager Applications*."
-          fi
-          if [ -n "${SUSFS_MODULE:-}" ]; then
-            SMOD_ASSET="\`${SUSFS_MODULE}\`"
-          else
-            SMOD_ASSET="[sidex15/susfs4ksu-module](https://github.com/sidex15/susfs4ksu-module/releases/latest)"
+            MGR_INSTALL_LINE="Install a FinaSU Manager APK matching the driver version - see *Manager Applications*."
           fi
 
           declare -A device_info
@@ -1082,10 +1015,14 @@ jobs:
               kernel_version="${parts[2]}"
               ksu_type="${parts[3]}"
               ksu_ver="${parts[4]}"
-              full_model="${model}_${os_version}_${kernel_version}_${ksu_type}"
+              full_model="${model}_${os_version}_${kernel_version}"
               device_info["$full_model"]="$model|$os_version|$kernel_version|$ksu_type|$ksu_ver|$zipname"
             fi
           done
+          
+          ksu_type="${{ fromJSON(needs.set-op-model.outputs.ksu_options_normalized)[0].type }}"
+          ksu_ref="${{ fromJSON(needs.set-op-model.outputs.ksu_options_normalized)[0].hash }}"
+          ksu_resolved_hash="${{ needs.set-op-model.outputs.ksu_resolved_hash }}"
           
           OPTIMIZE_LEVEL="${{ inputs.optimize_level }}"
           CLEAN_BUILD="${{ inputs.clean_build }}"
@@ -1098,27 +1035,17 @@ jobs:
           cat << EOF > release_notes.md
           # ${{ env.RELEASE_NAME }}
 
-          **A custom OnePlus kernel with ${ROOTS} built in.**
+          **A custom OnePlus kernel with FinaSU built in.**
 
           ---
 
-          ## 🧩 What to download
+          ## 🧩 This release is **two** things
 
           | | Download | Where it's from | How to install |
           |---|---|---|---|
-          | 1️⃣ **Kernel** | \`AK3_<device>_…_<ROOT>_<ver>.zip\` (pick yours below; ROOT = FINASU or KSUN) | built by this repo's CI | Kernel Flasher / root manager |
+          | 1️⃣ **Kernel** | \`AK3_<device>_…zip\` (pick yours below) | built by this repo's CI | Kernel Flasher / FinaSU Manager |
+          | 2️⃣ **FinaSU Manager** | $MGR_TABLE_ASSET | upstream CI, fetched at release time | $MGR_TABLE_HOW |
           EOF
-          if [ "$HAS_FINASU" = true ]; then
-          cat << EOF >> release_notes.md
-          | 2️⃣ **FinaSU Manager** (FINASU zips) | $MGR_TABLE_ASSET | upstream, fetched at release time | $MGR_TABLE_HOW |
-          EOF
-          fi
-          if [ "$HAS_KSUN" = true ]; then
-          cat << EOF >> release_notes.md
-          | 2️⃣ **KernelSU Next Manager** (KSUN zips) | $KMGR_TABLE_ASSET | upstream CI run of the kernels' commit | install **one** - see *Manager Applications* |
-          | 3️⃣ **SUSFS module** (KSUN zips) | $SMOD_ASSET | sidex15/susfs4ksu-module | flash in the KernelSU Next Manager |
-          EOF
-          fi
 
           SUSFS_VER='${{ needs.set-op-model.outputs.susfs_version }}'
           [[ "$SUSFS_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || SUSFS_VER=""
@@ -1174,14 +1101,14 @@ jobs:
           <details>
           <summary>📥 Expand the full list of ${#device_info[@]} device downloads</summary>
 
-          | Model | Root | OS Version | Kernel Version | Must match your \`uname -r\` | Features |
-          |-------|------|------------|----------------|------------------------------|----------|
+          | Model | OS Version | Kernel Version | Must match your \`uname -r\` | Features |
+          |-------|------------|----------------|------------------------------|----------|
           EOF
           
           while IFS= read -r full_key; do
             [ -z "$full_key" ] && continue
             
-            IFS='|' read -r model os_ver kernel_ver row_ksu_type row_ksu_ver zipfile <<< "${device_info["$full_key"]}"
+            IFS='|' read -r model os_ver kernel_ver _ _ zipfile <<< "${device_info["$full_key"]}"
             
             full_kv=$(echo "$kernel_ver" | sed 's/^[^-]*-//')
             possible_orig_model="${model}-${full_kv}"
@@ -1243,8 +1170,8 @@ jobs:
             else
               banner="n/a"
             fi
-            printf "| %s | %s | %-10s | %-16s | \`%s\` | %-48s |\n" \
-              "$model_link" "\`${row_ksu_type}-${row_ksu_ver}\`" "$os_display_version" "$kernel_ver" "$banner" "$features_str" >> release_notes.md
+            printf "| %s | %-10s | %-16s | \`%s\` | %-48s |\n" \
+              "$model_link" "$os_display_version" "$kernel_ver" "$banner" "$features_str" >> release_notes.md
           done < <(printf '%s\n' "${!device_info[@]}" | sort)
           
           if [ ${#device_info[@]} -gt 0 ]; then
@@ -1276,16 +1203,11 @@ jobs:
             fi
           }
           
-          while IFS=$'\t' read -r r_type r_hash r_sha r_run; do
-            r_label=FinaSU; [ "$r_type" = KSUN ] && r_label="KernelSU Next"
-            r_disp=$(ksu_display_value "$r_hash" "$r_sha")
-            [ -z "$r_run" ] || r_disp="$r_disp, CI run $r_run"
-            r_ver=$(for k in "${!device_info[@]}"; do IFS='|' read -r _ _ _ t v _ <<< "${device_info[$k]}"; [ "$t" = "$r_type" ] && echo "$v"; done | sort -u | paste -sd, -)
+          ksu_display=$(ksu_display_value "$ksu_ref" "$ksu_resolved_hash")
           cat << EOF >> release_notes.md
-          | **${r_label} Source** | \`$r_disp\` |
-          | **${r_label} Version** | \`${r_ver:-n/a}\` |
+          | **FinaSU Branch** | \`$ksu_display\` |
+          | **FinaSU Version** | \`$ksu_ver_global\` |
           EOF
-          done < <(jq -r '.[] | [.type, .hash, .sha, .ci_run] | @tsv' <<<"$KSU_RESOLVED")
           cat << EOF >> release_notes.md
           | **Optimization Level** | \`$OPTIMIZE_LEVEL\` |
           | **Clean Build** | $( [ "$CLEAN_BUILD" = "true" ] && echo "✅ Yes (no ccache)" || echo "❌ No (ccache enabled)" ) |
@@ -1297,16 +1219,9 @@ jobs:
 
           ### 🔐 Root Management
           EOF
-          if [ "$HAS_FINASU" = true ]; then
           cat << EOF >> release_notes.md
-          - **FinaSU** (\`FINASU\` zips) - kernel-level root with built-in SUSFS management
+          - **FinaSU** - Kernel-level root solution
           EOF
-          fi
-          if [ "$HAS_KSUN" = true ]; then
-          cat << EOF >> release_notes.md
-          - **KernelSU Next** (\`KSUN\` zips) - kernel-level root; SUSFS is added at build time from the latest susfs4ksu (KernelSU-Next itself no longer carries it), so the SUSFS userspace module is needed to configure it
-          EOF
-          fi
           if [[ "${ksu_ver_global:-0}" =~ ^[0-9]+$ ]] && [ "$ksu_ver_global" -lt 12884 ]; then
             cat << EOF >> release_notes.md
           - **Manual Hooks** - scope_min_manual_hooks_v1.4 for better compatibility
@@ -1329,16 +1244,6 @@ jobs:
           
           ### Official Manager
           EOF
-          if [ "$HAS_FINASU" = true ] && [ "${MGR_SOURCE:-release}" = ci ] && [ -n "${MGR_BUILD:-}" ]; then
-          cat << EOF >> release_notes.md
-          - **FinaSU Manager** CI build **${MGR_BUILD}** ([run ${MGR_RUN}](https://github.com/LyraVoid/FinaSU/actions/runs/${MGR_RUN})) at commit \`${MGR_SHA:0:8}\`, the exact commit the FINASU kernels were built from:
-            - \`${MGR_NORMAL}\`
-          EOF
-          elif [ "$HAS_FINASU" = true ] && [ "${MGR_SOURCE:-release}" = ci ]; then
-          cat << EOF >> release_notes.md
-          - **FinaSU Manager**: not attached (${MGR_NOTE:-no CI artifact}). Take the manager from the [FinaSU CI run](https://github.com/LyraVoid/FinaSU/actions/workflows/build-manager.yml) of the same commit.
-          EOF
-          elif [ "$HAS_FINASU" = true ]; then
           if [ -n "${MGR_BUILD:-}" ] && [ -n "${MGR_SPOOFED:-}" ]; then
           NPKG=""; [ -z "${MGR_NORMAL_PKG:-}" ] || NPKG=" (\`$MGR_NORMAL_PKG\`)"
           SPKG=""; [ -z "${MGR_SPOOFED_PKG:-}" ] || SPKG=" (\`$MGR_SPOOFED_PKG\`)"
@@ -1358,23 +1263,6 @@ jobs:
           else
           cat << EOF >> release_notes.md
           - **FinaSU Manager**: not attached to this release, the kernels were built from a commit that is not the latest FinaSU release. Take the APK of the matching [release](https://github.com/LyraVoid/FinaSU/releases), or rebuild with hash=release.
-          EOF
-          fi
-          fi
-          if [ "$HAS_KSUN" = true ] && [ -n "${KSUN_MGR_BUILD:-}" ]; then
-          cat << EOF >> release_notes.md
-          - **KernelSU Next Manager** CI build **${KSUN_MGR_BUILD}** ([run ${KSUN_MGR_RUN}](https://github.com/KernelSU-Next/KernelSU-Next/actions/runs/${KSUN_MGR_RUN})) at commit [\`${KSUN_MGR_SHA:0:8}\`](https://github.com/KernelSU-Next/KernelSU-Next/commit/${KSUN_MGR_SHA}), the exact commit the KSUN kernels were built from. Install **one**:
-          EOF
-            [ -z "${KSUN_MGR_NORMAL:-}" ]  || echo "  - \`${KSUN_MGR_NORMAL}\`: the plain package" >> release_notes.md
-            [ -z "${KSUN_MGR_SPOOFED:-}" ] || echo "  - \`${KSUN_MGR_SPOOFED}\`: the same app under a randomised package name" >> release_notes.md
-          elif [ "$HAS_KSUN" = true ]; then
-          cat << EOF >> release_notes.md
-          - **KernelSU Next Manager**: not attached (${KSUN_MGR_NOTE:-no CI artifact}). Take the \`manager\` artifact of the [KernelSU-Next CI run](https://github.com/KernelSU-Next/KernelSU-Next/actions/workflows/build-manager-ci.yml) for the commit in *Build Configuration*.
-          EOF
-          fi
-          if [ "$HAS_KSUN" = true ]; then
-          cat << EOF >> release_notes.md
-          - **SUSFS module** for the KSUN kernels: ${SMOD_ASSET}${SUSFS_MODULE_TAG:+ (${SUSFS_MODULE_TAG})} - flash it in the KernelSU Next Manager to configure SUSFS (sus_path, sus_mount, uname spoofing, ...). FinaSU kernels do not need it.
           EOF
           fi
           cat << EOF >> release_notes.md
@@ -1397,15 +1285,9 @@ jobs:
           ### Via Kernel Flasher
           1. Download the correct AnyKernel3 ZIP for your device.
           2. Flash the ZIP to the active slot using Kernel Flasher.
-          3. Install the manager for the root you flashed:
-          EOF
-          [ "$HAS_FINASU" = true ] && echo "   - $MGR_INSTALL_LINE" >> release_notes.md
-          [ "$HAS_KSUN" = true ] && echo "   - $KMGR_INSTALL_LINE" >> release_notes.md
-          cat << EOF >> release_notes.md
-          4. Reboot the device and open the manager.
-          EOF
-          [ "$HAS_KSUN" = true ] && echo "5. KernelSU Next kernel: flash the SUSFS module in the manager and reboot once more." >> release_notes.md
-          cat << EOF >> release_notes.md
+          3. $MGR_INSTALL_LINE
+          4. Open the FinaSU app.
+          5. Reboot the device.
 
           ---
           
@@ -1417,7 +1299,7 @@ jobs:
           
           ## 🙏 Credits
           
-          **FinaSU Team**, **KernelSU Next Team**, **simonpunk** (susfs4ksu), **Bouteillepleine** (KernelSU Next SUSFS fix set), **WildKernels**, **OnePlus** (kernel source), and community testers.
+          **FinaSU Team**, **WildKernels**, **OnePlus** (kernel source), and community testers.
           
           EOF
           
@@ -1459,7 +1341,7 @@ jobs:
               gh release upload "${{ env.NEW_TAG }}" "$file" --clobber
             fi
           done
-          for apk in ./managers/*.apk ./modules/*.zip; do
+          for apk in ./managers/*.apk; do
             if [ -f "$apk" ]; then
               echo "Uploading $apk..."
               gh release upload "${{ env.NEW_TAG }}" "$apk" --clobber
@@ -1487,7 +1369,7 @@ jobs:
           ### 📦 Assets
           EOF
           
-          for zip in ./downloaded-artifacts/*.zip ./managers/*.apk ./modules/*.zip; do
+          for zip in ./downloaded-artifacts/*.zip ./managers/*.apk; do
             if [ -f "$zip" ]; then
               name=$(basename "$zip")
               size=$(stat -c%s "$zip")
