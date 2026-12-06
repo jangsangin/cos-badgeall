@@ -395,6 +395,31 @@ runs:
         git config --global core.fsmonitor true
         git config --global pack.sparse true
 
+    # The disk cleanup only relocates the preinstalled toolchains and deletes
+    # them in the background. The source sync below writes several GB at once;
+    # starting it before that space is back fills the disk and kills the runner
+    # itself (no step error, no logs). Wait for the purge, or for enough room.
+    - name: Wait for background disk cleanup
+      shell: bash
+      run: |
+        set -uo pipefail
+        NEED_GB=45
+        LIMIT=900
+        waited=0
+        while [ -d /tmp/.background_trash ] && [ ! -f /tmp/.disk_cleanup_done ]; do
+          avail=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
+          [ "${avail:-0}" -ge "$NEED_GB" ] && break
+          if [ "$waited" -ge "$LIMIT" ]; then
+            echo "::warning title=Disk::background cleanup still running after ${LIMIT}s with ${avail}G free; continuing"
+            break
+          fi
+          [ $((waited % 60)) -eq 0 ] && echo "waiting for background cleanup: ${avail}G free (${waited}s)"
+          sleep 10
+          waited=$((waited + 10))
+        done
+        echo "Free space before the source sync (after ${waited}s):"
+        df -h /
+
     - name: Sync Kernel Source
       id: sync-kernel-source
       uses: ./action-source/.github/actions/kernel-source-sync
