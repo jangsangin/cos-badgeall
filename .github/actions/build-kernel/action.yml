@@ -546,35 +546,41 @@ runs:
           
           echo "Downloading ZyC Clang from link..."
           
+          # googlesource's +archive streams the tarball without a length and can
+          # drop the connection mid-stream while curl still exits 0 (seen: 808M
+          # of ~1026M), so every attempt is checked with gzip -t and a truncated
+          # archive is fetched again.
           max_retries=5
           attempt=1
           download_success=false
-          
+
           while [ $attempt -le $max_retries ]; do
             echo "Download attempt $attempt/$max_retries..."
-            
-            if curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 60 -o "$TEMP_TAR" "$OP_ZYC_COMPILER"; then
-                echo "Download successful."
+            rm -f "$TEMP_TAR"
+            if curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 60 \
+                 --speed-limit 102400 --speed-time 60 -o "$TEMP_TAR" "$OP_ZYC_COMPILER"; then
+              size=$(stat -c %s "$TEMP_TAR" 2>/dev/null || echo 0)
+              echo "Downloaded $((size / 1048576)) MiB; verifying archive..."
+              if gzip -t "$TEMP_TAR"; then
+                echo "Download successful (archive verified)."
                 download_success=true
                 break
+              fi
+              echo "Archive is truncated or corrupt (attempt $attempt)."
             else
-                echo "Download failed (attempt $attempt)."
-                rm -f "$TEMP_TAR" 2>/dev/null
-                if [ $attempt -eq $max_retries ]; then
-                    echo "Error: Failed to download ZyC Clang after $max_retries attempts."
-                    break
-                fi
-                attempt=$((attempt + 1))
-                sleep 8
+              echo "Download failed (attempt $attempt)."
             fi
+            rm -f "$TEMP_TAR"
+            [ $attempt -eq $max_retries ] && { echo "Error: Failed to download ZyC Clang after $max_retries attempts."; break; }
+            attempt=$((attempt + 1))
+            sleep $((attempt * 10))
           done
-        
+
           if [ "$download_success" = true ]; then
             echo "Extracting to $ZYC_DIR ..."
-            if tar -xzf "$TEMP_TAR" -C "$ZYC_DIR" 2>/dev/null; then
-              tar -xzf "$TEMP_TAR" -C "$ZYC_DIR" 2>/dev/null || true
+            df -h "$ZYC_DIR" | tail -n1
+            if tar -xzf "$TEMP_TAR" -C "$ZYC_DIR"; then
               rm -f "$TEMP_TAR"
-              
               if [ -x "$ZYC_DIR/bin/clang" ]; then
                   CLANG_BIN="$ZYC_DIR/bin"
                   CLANG_FOUND=true
@@ -584,11 +590,11 @@ runs:
                   echo "Warning: Extraction done, but clang binary not found at $ZYC_DIR/bin/clang"
               fi
             else
-                echo "Error: Failed to extract the tar.gz file."
+                echo "Error: Failed to extract the tar.gz file (see tar output above)."
                 rm -f "$TEMP_TAR"
             fi
           fi
-        
+
           # A requested compiler that failed to download must not silently fall
           # back to the manifest clang (the build would look fine but use the
           # wrong toolchain).
