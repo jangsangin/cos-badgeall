@@ -51,9 +51,15 @@ runs:
         
         echo "Relocation complete."
         echo "Launching background purge..."
+        # Best-effort class, not idle (-c 3): the kernel source download starts
+        # ~30s later at full speed, and an idle-class rm starved by it never
+        # freed the space - the runner died with "No space left on device".
+        # build-kernel waits for the marker below before syncing the source.
+        sudo rm -f /tmp/.disk_cleanup_done
         (
           sudo chattr -R -i -a /tmp/.background_trash 2>/dev/null || true
-          sudo nice -n 19 ionice -c 3 rm -rf /tmp/.background_trash
+          sudo nice -n 10 ionice -c 2 -n 7 rm -rf /tmp/.background_trash
+          sudo touch /tmp/.disk_cleanup_done
           sudo apt-get purge -y firefox google-chrome-stable microsoft-edge-stable > /dev/null 2>&1 || true
           sudo apt-get autoremove -y > /dev/null 2>&1 || true
           sudo apt-get clean > /dev/null 2>&1 || true

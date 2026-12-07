@@ -145,6 +145,17 @@ sed -i -E 's@^([[:blank:]]{3,})end = VMA_PAD_START\(vma\);[[:blank:]]*$@\1end = 
 sed -i -E '/^[[:blank:]]{3,}__fold_filemap_fixup_entry\(/d' "$tm"
 [ "$before" = "$(md5sum "$tm" | cut -d' ' -f1)" ] || echo "neutralised susfs OPEN_REDIRECT VMA_PAD_START/__fold refs in $tm"
 
+# susfs eb82180c (2026-12-05) moved symbol hiding into scripts/kallsyms.c but
+# loops over ksu_susfs_prefixes with a `p` it never declares, so the host tool
+# fails to build ("use of undeclared identifier 'p'") whatever HIDE_KSU_SUSFS_SYMBOLS
+# is set to. Declare it in the loop; a later susfs that declares it is left alone.
+ks=scripts/kallsyms.c
+if [ -f "$ks" ] && grep -qE 'for \(p = ksu_susfs_prefixes;' "$ks" \
+   && ! grep -qE 'const char \*( const)? *\*p;' "$ks"; then
+  sed -i -E 's/for \(p = ksu_susfs_prefixes;/for (const char * const *p = ksu_susfs_prefixes;/' "$ks"
+  echo "declared the loop variable susfs forgot in $ks (ksu_susfs_prefixes)"
+fi
+
 if grep -q 'set_nameidata(nd, old_dfd, fake_filename, NULL)' fs/namei.c; then
   nd_decl="$(awk '/void[ \t]+set_nameidata[ \t]*\(/ {f=1} f {printf "%s ", $0; if (/\)/) exit}' fs/namei.c)"
   if [ "$(printf '%s' "$nd_decl" | tr -cd ',' | wc -c)" -eq 2 ]; then
