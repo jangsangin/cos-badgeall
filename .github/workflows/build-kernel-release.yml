@@ -1234,7 +1234,7 @@ jobs:
           
           ### 🚀 Performance & Networking
           - BBR, CAKE/PIE qdiscs, WireGuard, IP Set, IPv6 NAT, TTL.
-          - TPROXY/socket match, REJECT, CONNMARK, CIFS, extra TCP congestion controls.
+          - CONNMARK, CIFS, BIC/Westwood/HTCP congestion control.
           - LTO + ccache builds, general memory/I/O/scheduler tuning.
           
           ### 🔧 System

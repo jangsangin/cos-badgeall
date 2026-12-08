@@ -25,7 +25,6 @@
   "unicode": true,
   "ntsync": true,
   "net_extra": true,
-  "bpf": true,
   "vpnhide": true,
   "usb_arsenal": true,
   "rekernel": true,

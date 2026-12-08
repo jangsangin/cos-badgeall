@@ -27,8 +27,7 @@ step summary lists what was actually applied. Sources and licenses:
 | json key | What it adds | Notes |
 |---|---|---|
 | `vpnhide` | okhsunrog/vpnhide built in (`CONFIG_VPNHIDE`) | Latest release tag (pin with `vpnhide_commit`). Falls back to network-only if SUSFS holds the fs/ call sites. Configure with the vpnhide app; don't install vpnhide-kmod too. |
-| `bpf` | BTF, eBPF events, uprobes, FUSE-BPF | Already on in stock GKI; the key keeps them from being dropped. |
-| `net_extra` | TPROXY/socket match, REJECT, CONNMARK, IPv4 NAT, WireGuard, CIFS, BIC/Westwood/HTCP | CIFS builds netfs in (stock ships it as a module). |
+| `net_extra` | CONNMARK, CIFS, BIC/Westwood/HTCP congestion control | CIFS builds netfs in (stock ships it as a module). TPROXY, REJECT, IPv4 NAT, WireGuard, BTF/eBPF/FUSE-BPF are already on in stock GKI, so they are not added again. |
 | `usb_arsenal` | ravindu644/USB-Arsenal gadget patches (ISO/DVD mass storage) | Pin with `usb_arsenal_commit`. |
 | `rekernel` | Sakion-Team/Re-Kernel as a built-in driver | Pinned to `ac08296` (KRILIKD known-good); override with `rekernel_commit`. |
 | `awl` | ASB exact-name wakeup-source blocker (`/sys/kernel/asb_wakeup/blocklist`) | Reviewed patch exists for 6.12.69 only; empty policy by default. |
