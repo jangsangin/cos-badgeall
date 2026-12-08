@@ -1230,13 +1230,16 @@ jobs:
           cat << EOF >> release_notes.md
           ### 🛡️ Hiding & Security
           - Ptrace-leak fix (kernels < 5.16), Unicode path fix.
+          - VPN Hide built in (configure with the vpnhide app; do not also install vpnhide-kmod).
           
           ### 🚀 Performance & Networking
           - BBR, CAKE/PIE qdiscs, WireGuard, IP Set, IPv6 NAT, TTL.
+          - TPROXY/socket match, REJECT, CONNMARK, CIFS, extra TCP congestion controls.
           - LTO + ccache builds, general memory/I/O/scheduler tuning.
           
           ### 🔧 System
           - HMBIRD SCX (SM8750/MT6991), NTSync, Droidspaces, TMPFS xattr/ACL.
+          - From KRILIKD (6.12): Re-Kernel, USB Arsenal, SDP 900 mA (\`/proc/sdp900ma\`), KriZygisk exec gate, ASB wakeup blocker (6.12.69). See each build's step summary for what applied.
           
           ---
           
