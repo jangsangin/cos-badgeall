@@ -17,7 +17,7 @@
   "stock_config": true,
   "opt": false,
   "ds": false,
-  "bbg": true,
+  "bbg": false,
   "bbr": true,
   "bbr3": true,
   "ttl": true,
