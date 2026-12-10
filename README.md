@@ -18,6 +18,22 @@ BBR/BBRv3, TTL, IP set, Unicode fix, NTSync, Droidspaces, Performance/opt OFF.
 Baseband Guard: `"bbg": false` by default (suspected boot-failure cause on some
 builds); set `"bbg": true` in the json to enable.
 
+### Ported from KRILIKD-KERNEL
+Each key in the json switches one layer on (`true`) or off. A layer that does not
+fit the tree is skipped with a warning before anything is changed; the build
+step summary lists what was actually applied. Sources and licenses:
+`.github/scripts/krilikd/NOTICE.md`.
+
+| json key | What it adds | Notes |
+|---|---|---|
+| `vpnhide` | okhsunrog/vpnhide built in (`CONFIG_VPNHIDE`) | Latest release tag (pin with `vpnhide_commit`). Falls back to network-only if SUSFS holds the fs/ call sites. Configure with the vpnhide app; don't install vpnhide-kmod too. |
+| `net_extra` | CONNMARK, CIFS, BIC/Westwood/HTCP congestion control | CIFS builds netfs in (stock ships it as a module). TPROXY, REJECT, IPv4 NAT, WireGuard, BTF/eBPF/FUSE-BPF are already on in stock GKI, so they are not added again. |
+| `usb_arsenal` | ravindu644/USB-Arsenal gadget patches (ISO/DVD mass storage) | Pin with `usb_arsenal_commit`. |
+| `rekernel` | Sakion-Team/Re-Kernel as a built-in driver | Pinned to `ac08296` (KRILIKD known-good); override with `rekernel_commit`. |
+| `awl` | ASB exact-name wakeup-source blocker (`/sys/kernel/asb_wakeup/blocklist`) | Reviewed patch exists for 6.12.69 only; empty policy by default. |
+| `sdp900` | USB data-port input limit 500 → 900 mA | Check `cat /proc/sdp900ma`; boot arg `oplus_sdp_900ma=0` turns it off. |
+| `exec_gate` | KriZygisk exec gate (`/dev/krilikd_exec_gate`) | Idle until a root monitor arms it; no exported symbols. |
+
 ## Differences from the BakaSU builder
 - `Add FinaSU` step replaces `Add BakaSU` (clones LyraVoid/FinaSU, version =
   30000 + commits, symlinks `common/drivers/kernelsu`, dereferences `uapi`).
