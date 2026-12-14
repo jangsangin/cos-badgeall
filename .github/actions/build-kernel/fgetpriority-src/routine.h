@@ -44,8 +44,14 @@ static int resolve_init_user_ns(void) { return 0; }
 
 static __always_inline bool getpriority_should_swap(int who)
 {
-	if (unlikely(!is_seccomp_enabled()))
-		return false;
+	/*
+	 * Previously gated on is_seccomp_enabled(): plain getpriority(PRIO_USER)
+	 * enumeration probes (no seccomp filter installed) slipped through and
+	 * could still map running app UIDs to package associations. Filtering is
+	 * gated below on cuid==who, so normal kernel find_user paths (current
+	 * task's own uid) are unaffected; only deliberate cross-app PRIO_USER
+	 * queries are swapped, regardless of seccomp state.
+	 */
 
 	// only filter appuid calls
 	int cuid = current_uid().val;
