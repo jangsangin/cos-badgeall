@@ -72,7 +72,7 @@ inputs:
     type: string
     default: main
   spoof_config_gz:
-    description: 'Report a stock config at /proc/config.gz instead of the real build config. config = honour each device config stock_config key, on = force for every device built, off = never.'
+    description: 'Report a stock config at /proc/config.gz instead of the real build config. config = honour each device config stock_config key, on = force for every device built, off = never (even with Droidspaces).'
     required: false
     type: string
     default: config
@@ -897,11 +897,15 @@ runs:
         esac
         # Droidspaces turns on SYSVIPC, DEVTMPFS, PID_NS and POSIX_MQUEUE, every one of
         # which stock leaves unset. A ds build that reports its real config hands any
-        # app a four-symbol diff against the device it claims to be, so the two travel
-        # together: ds on means the spoof is on, whatever the input asked for.
+        # app a four-symbol diff against the device it claims to be, so ds on turns the
+        # spoof on too -- unless the input explicitly says off, which always wins.
         if [ "${OP_DS:-false}" = "true" ] && [ "$want" != "true" ]; then
-          echo "::notice title=config.gz spoof::forced on because Droidspaces is enabled for $OP_MODEL"
-          want=true
+          if [ '${{ inputs.spoof_config_gz }}' = "off" ]; then
+            echo "::notice title=config.gz spoof::off as requested; /proc/config.gz will show the Droidspaces symbols on $OP_MODEL"
+          else
+            echo "::notice title=config.gz spoof::turned on because Droidspaces is enabled for $OP_MODEL"
+            want=true
+          fi
         fi
         echo "STOCK_CONFIG_WANT=$want" >> "$GITHUB_ENV"
         if [ "$want" != "true" ]; then

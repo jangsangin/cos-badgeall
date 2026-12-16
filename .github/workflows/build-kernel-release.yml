@@ -46,7 +46,7 @@ on:
         type: string
         default: '[{"type":"FINASU","hash":"release"}]'
       droidspaces:
-        description: 'Droidspaces (container support: SYSVIPC, PID_NS, POSIX_MQUEUE, DEVTMPFS). config = per device config ds key, on = every device built, off = never. on also forces the /proc/config.gz spoof.'
+        description: 'Droidspaces (container support: SYSVIPC, PID_NS, POSIX_MQUEUE, DEVTMPFS). config = per device config ds key, on = every device built, off = never. When on, the /proc/config.gz spoof is turned on too unless spoof_config_gz is off.'
         required: false
         type: choice
         options: [config, 'on', 'off']
@@ -111,7 +111,7 @@ on:
         type: string
         default: main
       spoof_config_gz:
-        description: 'Report a stock config at /proc/config.gz instead of the real one (hides KSU, SUSFS, ADIOS). config = per device config stock_config key, on = every device built, off = never.'
+        description: 'Report a stock config at /proc/config.gz instead of the real one (hides KSU, SUSFS, ADIOS). config = per device config stock_config key, on = every device built, off = never (even with Droidspaces).'
         required: false
         type: choice
         options: [config, 'on', 'off']
