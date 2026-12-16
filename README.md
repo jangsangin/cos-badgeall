@@ -18,6 +18,9 @@ BBR/BBRv3, TTL, IP set, Unicode fix, NTSync, Droidspaces, Performance/opt OFF.
 Baseband Guard: `"bbg": false` by default (suspected boot-failure cause on some
 builds); set `"bbg": true` in the json to enable.
 
+Droidspaces: the `droidspaces` input of the workflow picks it per run. `config`
+(default) follows the json `ds` key, `on` / `off` overrides it for every device built.
+
 ### Ported from KRILIKD-KERNEL
 Each key in the json switches one layer on (`true`) or off. A layer that does not
 fit the tree is skipped with a warning before anything is changed; the build

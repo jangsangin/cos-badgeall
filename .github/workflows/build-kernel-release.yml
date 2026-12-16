@@ -45,6 +45,12 @@ on:
         required: true
         type: string
         default: '[{"type":"FINASU","hash":"release"}]'
+      droidspaces:
+        description: 'Droidspaces (container support: SYSVIPC, PID_NS, POSIX_MQUEUE, DEVTMPFS). config = per device config ds key, on = every device built, off = never. on also forces the /proc/config.gz spoof.'
+        required: false
+        type: choice
+        options: [config, 'on', 'off']
+        default: config
       optimize_level:
         description: "Compiler optimization level"
         required: true
@@ -133,6 +139,7 @@ jobs:
         shell: bash
         env:
           BUILD_TIMESTAMP_INPUT: ${{ github.event.inputs.build_timestamp }}
+          DROIDSPACES_INPUT: ${{ github.event.inputs.droidspaces }}
         run: |
           set -euo pipefail
           echo "::group::Matrix generation"
@@ -229,6 +236,19 @@ jobs:
             exit 1
           fi
           
+          # Override the ds key here, before matrix.json is written, so the build,
+          # the config.gz spoof gate and the release feature table all agree.
+          case "${DROIDSPACES_INPUT:-config}" in
+            on)     filtered=$(jq 'map(.ds = true)'  <<<"$filtered") ;;
+            off)    filtered=$(jq 'map(.ds = false)' <<<"$filtered") ;;
+            config) ;;
+            *) echo "::error::droidspaces must be config, on or off. Got: '$DROIDSPACES_INPUT'"; exit 1 ;;
+          esac
+          echo "💻 Droidspaces (input: ${DROIDSPACES_INPUT:-config}):"
+          jq -r '.[] | "  - \(.model): \(if .ds then "on" else "off" end)"' <<<"$filtered"
+          ds_plan=$(jq -r 'map("\(.model) \(if .ds then "✅" else "❌" end)") | join(" · ")' <<<"$filtered")
+          echo "ds_plan=$ds_plan" >> "$GITHUB_OUTPUT"
+
           echo "$filtered" | jq '.' > matrix.json
           echo "$ksu_options_normalized" > ksu_temp.json
           
@@ -407,6 +427,7 @@ jobs:
             echo "| 🔄 Toolchain sync | ${{ (inputs.mirror_toolchains || inputs.make_release) && '✅' || '❌' }}${{ (!inputs.mirror_toolchains && inputs.make_release) && ' · auto for release' || '' }} |"
             echo "| 🧰 ADIOS · Debug artifacts | ${{ inputs.enable_adios && '✅' || '❌' }} · ${{ inputs.debug && '✅' || '❌' }} |"
             echo "| 🧠 BORE scheduler | ${{ inputs.enable_bore && '✅' || '❌' }}${{ inputs.enable_bore && (inputs.bore_default_on && ' · active at boot' || ' · dormant, /proc/sys/kernel/sched_bore') || '' }} |"
+            echo "| 💻 Droidspaces | \`${{ inputs.droidspaces || 'config' }}\` · ${{ steps.set-matrix.outputs.ds_plan }} |"
             echo "| ⚡ Codegen | AutoFDO + MLGO applied automatically wherever the tree ships a profile and the toolchain carries the model |"
             echo ""
             echo ""
@@ -1238,7 +1259,7 @@ jobs:
           - LTO + ccache builds, general memory/I/O/scheduler tuning.
           
           ### 🔧 System
-          - HMBIRD SCX (SM8750/MT6991), NTSync, Droidspaces, TMPFS xattr/ACL.
+          - HMBIRD SCX (SM8750/MT6991), NTSync, Droidspaces (where the device table lists it), TMPFS xattr/ACL.
           - From KRILIKD (6.12): Re-Kernel, USB Arsenal, SDP 900 mA (\`/proc/sdp900ma\`), KriZygisk exec gate, ASB wakeup blocker (6.12.69). See each build's step summary for what applied.
           
           ---
