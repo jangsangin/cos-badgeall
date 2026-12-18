@@ -34,12 +34,12 @@ on:
           - android14-6.1
           - android13-5.15
           - android12-5.10
-        default: A16
+        default: android16-6.12
       op_target_model:
         description: 'Optional exact/prefix model, or a comma-separated list: OP12, OP13-CPH, OP-NORD-4, OP12-6.1.118. Case-sensitive. Empty = all.'
         required: false
         type: string
-        default: ''
+        default: 'OP15-6.12.69'
       ksu_options:
         description: 'Enter FinaSU build json. hash = release (latest release tag, pairs with the Release APK manager), or any branch, tag or sha in LyraVoid/FinaSU.'
         required: true
