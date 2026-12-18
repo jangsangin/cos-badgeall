@@ -1234,11 +1234,6 @@ runs:
         fi
         echo "Applying BBG patch: $BBG_PATCH"
         patch -p1 --forward < "$BBG_PATCH_FILE" || { echo "::error::BBG patch failed to apply"; exit 1; }
-        # 이 기기는 cmdline 에 oplusboot.secure_user_mode 가 없어 기본값(true)이 쓰이므로
-        # abl/efisp 가 계속 차단된다. 기본값을 false 로 바꿔 efisp exploit 허용 목록을 항상 쓴다.
-        sed -i 's/oplusboot_secure_user_mode __read_mostly = true;/oplusboot_secure_user_mode __read_mostly = false;/' Baseband-guard/blkdev_helper.c
-        grep -q 'oplusboot_secure_user_mode __read_mostly = false;' Baseband-guard/blkdev_helper.c || { echo "::error::failed to set secure_user_mode default"; exit 1; }
-        echo "BBG: secure_user_mode default -> false (abl/efisp allowed)"
 
         echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
         sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
@@ -3101,6 +3096,47 @@ runs:
         
         sed -i 's/do.check_boot_version=.*/do.check_boot_version=1/' anykernel.sh
         
+        if [ "$OP_BBG" = "true" ]; then
+          case "$OP_BRANCH" in
+            wild/sm8850|wild/sm8845)
+              echo "Adding BBG efisp/abl whitelist menu to anykernel.sh"
+              cat > /tmp/bbg_menu.sh <<'BBGMENU'
+        
+        # BBG: abl/efisp whitelist for efisp exploit devices (chosen at flash time)
+        ui_print " "
+        ui_print "=========================================="
+        ui_print " Are you using efisp exploit and require  "
+        ui_print " whitelisting abl and efisp partitions?   "
+        ui_print "------------------------------------------"
+        ui_print "        [VOL+] - Yes | [VOL-] - No        "
+        ui_print "=========================================="
+        ui_print " "
+        handle_input
+        if [ "$KEY_RESULT" = "KEY_VOLUMEUP" ]; then
+          ui_print "Patching cmdline to allow abl and efisp flashing!!!"
+          patch_cmdline "oplusboot.secure_user_mode" "oplusboot.secure_user_mode=0"
+        else
+          ui_print "Flashing the kernel as is with full BBG security!!!"
+          patch_cmdline "oplusboot.secure_user_mode" ""
+        fi
+        BBGMENU
+              python3 - <<'PYEOF'
+        import re
+        f = "anykernel.sh"
+        src = open(f).read()
+        menu = open("/tmp/bbg_menu.sh").read()
+        m = re.search(r"^split_boot[ \t]*$", src, re.M)
+        if not m:
+            raise SystemExit("::error::split_boot not found in anykernel.sh")
+        src = src[:m.end()] + "\n" + menu + src[m.end():]
+        open(f, "w").write(src)
+        PYEOF
+              bash -n anykernel.sh || { echo "::error::anykernel.sh syntax error after BBG menu"; exit 1; }
+              grep -q 'oplusboot.secure_user_mode=0' anykernel.sh || { echo "::error::BBG menu not inserted"; exit 1; }
+            ;;
+          esac
+        fi
+
         
         ZIP_MODEL=$(echo "$OP_MODEL" | sed 's/-[0-9]\+\.[0-9]\+\.[0-9]\+$//')
         ZIP_NAME="AK3_${ZIP_MODEL}_${OP_OS_VERSION}_${KERNEL_FULL_VER}_${{ inputs.ksu_type }}_${KSUVER:-unknown}.zip"
