@@ -1234,6 +1234,11 @@ runs:
         fi
         echo "Applying BBG patch: $BBG_PATCH"
         patch -p1 --forward < "$BBG_PATCH_FILE" || { echo "::error::BBG patch failed to apply"; exit 1; }
+        # 이 기기는 cmdline 에 oplusboot.secure_user_mode 가 없어 기본값(true)이 쓰이므로
+        # abl/efisp 가 계속 차단된다. 기본값을 false 로 바꿔 efisp exploit 허용 목록을 항상 쓴다.
+        sed -i 's/oplusboot_secure_user_mode __read_mostly = true;/oplusboot_secure_user_mode __read_mostly = false;/' Baseband-guard/blkdev_helper.c
+        grep -q 'oplusboot_secure_user_mode __read_mostly = false;' Baseband-guard/blkdev_helper.c || { echo "::error::failed to set secure_user_mode default"; exit 1; }
+        echo "BBG: secure_user_mode default -> false (abl/efisp allowed)"
 
         echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
         sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
