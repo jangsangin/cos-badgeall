@@ -104,20 +104,24 @@ def apply(args: argparse.Namespace) -> dict:
         if wakeup.count("if (!ws)") < 2:
             raise ValueError("expected wakeup call-site anchors are missing")
 
-        checked = subprocess.run(["git", "apply", "--check", str(patch)], cwd=tree,
+        # `git apply` silently skips every path when the tree has no .git of its own (the kernel
+        # sources are unpacked from tarballs, so git finds the workspace repo above it), exiting 0 and
+        # changing nothing. GNU patch has no such behaviour, so use it for both the check and the apply.
+        patch_args = ["patch", "-p1", "--forward", "--no-backup-if-mismatch", "-F", "0"]
+        checked = subprocess.run(patch_args + ["--dry-run", "-i", str(patch)], cwd=tree,
                                  text=True, capture_output=True, check=False)
         log = checked.stdout + checked.stderr
         log_path.write_text(log, encoding="utf-8")
         if checked.returncode != 0:
-            raise ValueError(f"git apply --check rejected {patch.name}; see {log_path.name}")
+            raise ValueError(f"patch --dry-run rejected {patch.name}; see {log_path.name}")
 
-        applied = subprocess.run(["git", "apply", str(patch)], cwd=tree,
+        applied = subprocess.run(patch_args + ["-i", str(patch)], cwd=tree,
                                  text=True, capture_output=True, check=False)
         log += applied.stdout + applied.stderr
         log_path.write_text(log, encoding="utf-8")
         if applied.returncode != 0:
             report["status"] = "apply_failed"
-            raise ValueError(f"git apply failed after a successful preflight: {patch.name}")
+            raise ValueError(f"patch failed after a successful dry run: {patch.name}")
 
         kconfig(tree)
         wakeup = wakeup_path.read_text(encoding="utf-8")
