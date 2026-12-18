@@ -1221,6 +1221,20 @@ runs:
         # bbg=true was requested: fail instead of shipping a kernel without it.
         [ "$ok" = 1 ] || { echo "::error::BBG setup script failed"; exit 1; }
         [ -d common/security/baseband-guard ] || { echo "::error::common/security/baseband-guard missing after setup"; exit 1; }
+
+        # WildKernels/kernel_patches 의 BBG 패치 적용 (abl/efisp 플래시 허용).
+        # 패치 경로가 Baseband-guard/... 이므로 setup.sh 가 클론한 $PWD/Baseband-guard 에 -p1 로 적용한다.
+        BBG_PATCH="0001-Enable-abl-and-efisp-flashing-for-efisp-exploit-devices.patch"
+        BBG_PATCH_FILE="${KERNEL_PATCHES_FOLDER:-}/common/bbg/$BBG_PATCH"
+        if [ ! -f "$BBG_PATCH_FILE" ]; then
+          BBG_PATCH_FILE="${RUNNER_TEMP:-/tmp}/$BBG_PATCH"
+          curl -fsSL --retry 3 --connect-timeout 30 \
+            "https://raw.githubusercontent.com/WildKernels/kernel_patches/main/common/bbg/$BBG_PATCH" \
+            -o "$BBG_PATCH_FILE" || { echo "::error::BBG patch download failed"; exit 1; }
+        fi
+        echo "Applying BBG patch: $BBG_PATCH"
+        patch -p1 --forward < "$BBG_PATCH_FILE" || { echo "::error::BBG patch failed to apply"; exit 1; }
+
         echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
         sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
         grep -q baseband_guard common/security/Kconfig || { echo "::error::baseband_guard not added to LSM list"; exit 1; }
